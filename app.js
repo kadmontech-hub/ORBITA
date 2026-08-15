@@ -3,7 +3,7 @@ import {
   deepClone, makeId, normalizeStore, personById, interactionsFor, lastInteraction,
   relationshipState, openCommitmentsFor, opportunitiesFor, upcomingMeetings,
   computeSignals, buildMeetingBrief, formatDate, formatDateTime, formatRelative,
-  peopleToCSV, reportToMarkdown
+  peopleToCSV, reportToMarkdown, parseContactsCSV
 } from "./core.js";
 
 const STORAGE_KEY = "orbita.store.v2";
@@ -20,7 +20,9 @@ const ui = {
   circleFilter: "Todos",
   networkFilter: "Todos",
   capturePersonId: "",
-  captureKind: ""
+  captureKind: "",
+  agendaMode: "week",
+  dataTab: "summary"
 };
 
 let store = loadStore();
@@ -38,6 +40,7 @@ const toastStack = document.querySelector("#toast-stack");
 const sidebar = document.querySelector("#sidebar");
 const mobileScrim = document.querySelector("#mobile-scrim");
 const importFile = document.querySelector("#import-file");
+const importCsvFile = document.querySelector("#import-csv-file");
 
 const iconPaths = {
   home: '<path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10.5V20h13v-9.5M9.5 20v-6h5v6"/>',
@@ -127,10 +130,9 @@ function go(route) {
   location.hash = `#/${route}`;
 }
 
-function pageHead(kicker, title, description = "", actions = "") {
-  return `<header class="page-head"><div><span class="eyebrow">${esc(kicker)}</span><h1>${esc(title)}</h1>${description ? `<p>${esc(description)}</p>` : ""}</div>${actions ? `<div class="page-actions">${actions}</div>` : ""}</header>`;
+function pageHead(index, title, description = "", actions = "") {
+  return `<header class="page-head"><div class="page-title-wrap"><span class="page-index">${esc(index)}</span><div><h1>${esc(title)}</h1>${description ? `<p>${esc(description)}</p>` : ""}</div></div>${actions ? `<div class="page-actions">${actions}</div>` : ""}</header>`;
 }
-
 function initials(name) {
   return String(name || "?").trim().split(/\s+/).slice(0, 2).map(x => x[0]?.toUpperCase()).join("") || "?";
 }
@@ -158,18 +160,12 @@ function emptyState(iconName, title, body, action = "") {
 function renderCurrentRoute() {
   const route = currentRoute();
   routeTitle.textContent = ROUTES[route];
-  document.querySelectorAll("[data-route]").forEach(btn => {
-    const active = btn.dataset.route === route;
-    btn.classList.toggle("active", active);
-    if (active) btn.setAttribute("aria-current", "page"); else btn.removeAttribute("aria-current");
-  });
-  const renderer = { today: todayView, people: peopleView, network: networkView, agenda: agendaView, data: dataView }[route];
-  viewRoot.innerHTML = renderer();
-  hydrateIcons(viewRoot);
-  viewRoot.focus({ preventScroll: true });
-  closeMobileNav();
+  document.querySelector("#profile-name").textContent = store.profile.name || "Mi espacio";
+  document.querySelector("#profile-role").textContent = store.profile.role || "Founder";
+  document.querySelectorAll("[data-route]").forEach(btn => { const active=btn.dataset.route===route; btn.classList.toggle("active",active); if(active) btn.setAttribute("aria-current","page"); else btn.removeAttribute("aria-current"); });
+  const renderer={today:todayView,people:peopleView,network:networkView,agenda:agendaView,data:dataView}[route];
+  viewRoot.innerHTML=renderer(); hydrateIcons(viewRoot); viewRoot.focus({preventScroll:true}); closeMobileNav();
 }
-
 function updateSignalBadge() {
   const count = computeSignals(store).length;
   const badge = document.querySelector("#today-badge");
@@ -177,186 +173,49 @@ function updateSignalBadge() {
   badge.hidden = !count;
 }
 
-function todayView() {
-  const signals = computeSignals(store).slice(0, 6);
-  const meetings = upcomingMeetings(store).slice(0, 3);
-  const openCommitments = store.commitments.filter(c => c.status !== "done");
-  const atRisk = store.people.filter(p => ["warn", "risk"].includes(relationshipState(store, p).tone));
-  const lastActivity = [...store.interactions].sort((a, b) => new Date(b.date) - new Date(a.date)).slice(0, 4);
-
-  if (!store.people.length) {
-    return `${pageHead("INICIO", "Construí tu red con contexto.", "ORBITA empieza con una sola persona y una interacción real.")}
-      <section class="onboarding-card"><div class="onboarding-mark">${icon("network", 30)}</div><h2>Tu espacio está vacío</h2><p>Cargá manualmente una persona. Después registrá qué pasó, qué quedó pendiente y cuándo querés retomar.</p><button class="btn btn-primary" data-action="capture-kind" data-kind="person">${icon("plus")} Agregar primera persona</button></section>`;
-  }
-
-  return `
-    ${pageHead("HOY", "Lo importante, sin ruido.", "Señales calculadas únicamente con los datos que registraste.", `<button class="btn btn-ghost" data-route="people">Ver personas ${icon("arrow")}</button>`)}
-    <div class="summary-strip">
-      <div><span>Personas</span><strong>${store.people.length}</strong></div>
-      <div><span>Por retomar</span><strong>${atRisk.length}</strong></div>
-      <div><span>Compromisos abiertos</span><strong>${openCommitments.length}</strong></div>
-      <div><span>Próximas reuniones</span><strong>${meetings.length}</strong></div>
-    </div>
-
-    <div class="today-grid">
-      <section class="card signals-card">
-        <div class="section-head"><div><span class="eyebrow">PRIORIDAD</span><h2>Qué merece atención</h2></div><span class="section-count">${signals.length}</span></div>
-        ${signals.length ? `<div class="signal-list">${signals.map(signalRow).join("")}</div>` : emptyState("check", "Todo al día", "No hay compromisos vencidos, reuniones inminentes ni relaciones fuera de cadencia.")}
-      </section>
-
-      <aside class="today-side">
-        <section class="card capture-card">
-          <span class="eyebrow">CAPTURA RÁPIDA</span>
-          <h2>¿Qué pasó?</h2>
-          <p>Convertí una conversación o pendiente en memoria útil.</p>
-          <div class="quick-grid">
-            <button data-action="capture-kind" data-kind="interaction">${icon("note")}<span>Interacción</span></button>
-            <button data-action="capture-kind" data-kind="commitment">${icon("check")}<span>Compromiso</span></button>
-            <button data-action="capture-kind" data-kind="meeting">${icon("calendar")}<span>Reunión</span></button>
-            <button data-action="capture-kind" data-kind="person">${icon("person")}<span>Persona</span></button>
-          </div>
-        </section>
-
-        <section class="card compact-list-card">
-          <div class="section-head"><div><span class="eyebrow">AGENDA</span><h3>Próximo</h3></div><button class="text-btn" data-route="agenda">Ver agenda</button></div>
-          ${meetings.length ? meetings.map(meetingCompact).join("") : `<p class="muted-copy">No hay reuniones próximas.</p>`}
-        </section>
-      </aside>
-    </div>
-
-    <section class="card recent-card">
-      <div class="section-head"><div><span class="eyebrow">MEMORIA</span><h2>Actividad reciente</h2></div><button class="text-btn" data-action="capture-kind" data-kind="interaction">+ Registrar</button></div>
-      ${lastActivity.length ? `<div class="activity-grid">${lastActivity.map(activityCard).join("")}</div>` : emptyState("note", "Sin actividad", "Las interacciones que registres aparecerán acá.")}
-    </section>`;
+function relationshipPulse() {
+  if (!store.people.length) return 0;
+  const signals=computeSignals(store), risk=signals.filter(s=>s.tone==="risk").length, warn=signals.filter(s=>s.tone==="warn").length;
+  const recent=store.people.filter(p=>["good","neutral"].includes(relationshipState(store,p).tone)).length;
+  return Math.max(28,Math.min(98,Math.round(78+(recent/store.people.length)*20-risk*4-warn*2)));
 }
+function topTags(limit=4){const counts=new Map();store.people.flatMap(p=>p.tags||[]).forEach(t=>counts.set(t,(counts.get(t)||0)+1));return [...counts.entries()].sort((a,b)=>b[1]-a[1]).slice(0,limit).map(([name,count])=>({name,count}))}
+function interactionsThisWeek(){const d=new Date();d.setDate(d.getDate()-7);return store.interactions.filter(i=>new Date(i.date)>=d).length}
 
-function signalRow(signal) {
-  const person = personById(store, signal.personId);
-  if (!person) return "";
-  const iconName = signal.type === "meeting" ? "calendar" : signal.type === "commitment" ? "check" : signal.type === "followup" ? "clock" : "alert";
-  const action = signal.type === "meeting"
-    ? `<button class="btn btn-small" data-action="brief-meeting" data-id="${esc(signal.entityId)}">Ver brief</button>`
-    : `<button class="btn btn-small" data-action="open-person" data-id="${esc(person.id)}">Abrir</button>`;
-  return `<article class="signal-row"><div class="signal-icon ${signal.tone}">${icon(iconName)}</div><div class="signal-copy"><strong>${esc(signal.title)}</strong><p>${esc(signal.body)}</p><div class="signal-meta"><button class="person-link" data-action="open-person" data-id="${esc(person.id)}">${esc(person.name)}</button><span>·</span><span>${esc(signal.meta)}</span></div></div>${action}</article>`;
+function todayView(){
+  const signals=computeSignals(store).slice(0,3),meetings=upcomingMeetings(store).slice(0,3),pulse=relationshipPulse();
+  const risky=store.people.filter(p=>["warn","risk"].includes(relationshipState(store,p).tone)).length;
+  const saved=Math.max(.4,store.interactions.length*.38+store.commitments.length*.27+store.meetings.length*.45).toFixed(1);
+  if(!store.people.length)return `${pageHead("01","HOY","Tu centro de mando relacional")}<section class="onboarding-card"><div class="onboarding-mark">${icon("network",30)}</div><h2>Construí tu primera órbita</h2><p>Agregá una persona y registrá una interacción real. ORBITA empieza a ordenar el contexto desde ahí.</p><button class="btn btn-acid" data-action="capture-kind" data-kind="person">${icon("plus")} Agregar primera persona</button></section>`;
+  return `${pageHead("01","HOY","Tu centro de mando relacional",`<span class="btn btn-ghost">${esc(new Intl.DateTimeFormat("es-AR",{day:"2-digit",month:"short",year:"numeric"}).format(new Date()).toUpperCase())}</span>`)}
+  <div class="today-layout">
+    <section class="pulse-card"><span class="pulse-label">TU PULSO RELACIONAL</span><strong class="pulse-number">${pulse}</strong><div class="pulse-foot"><span>SALUD DE RED</span><b>▲ ${Math.max(1,risky)} señal${risky===1?"":"es"} activa${risky===1?"":"s"}</b></div></section>
+    <section class="card movement-card"><span class="eyebrow">PRÓXIMOS MOVIMIENTOS</span><div class="movement-list">${meetings.length?meetings.map(m=>{const p=personById(store,m.personId);return `<button class="movement-row" data-action="brief-meeting" data-id="${esc(m.id)}"><div><strong>${esc(m.title)}</strong><span>${esc(formatDateTime(m.start))}${p?` · ${esc(p.name)}`:""}</span></div>${icon("arrow",15)}</button>`}).join(""):`<button class="movement-row" data-action="capture-kind" data-kind="meeting"><div><strong>Agendá tu próximo movimiento</strong><span>No hay reuniones próximas</span></div>${icon("arrow",15)}</button>`}</div></section>
+    <section class="signals-panel"><div class="signals-title"><strong>SEÑALES IMPORTANTES</strong><button class="text-btn" data-route="people">VER TODAS</button></div><div class="signal-cards">${signals.length?signals.map((s,i)=>signalCard(s,i)).join(""):`<button class="signal-card neon" data-action="capture-kind" data-kind="interaction"><small>Red en orden</small><strong>No hay señales urgentes. Registrá una interacción nueva.</strong><footer><span>Ahora</span>${icon("spark",17)}</footer></button>`}</div></section>
+    <section class="focus-strip"><div class="focus-block"><div><span>TU FOCO DE HOY</span><strong>${risky?`Reactivar ${risky} relación${risky===1?"":"es"}`:"Registrar una conversación valiosa"}</strong></div><button class="focus-arrow" data-route="people">${icon("arrow",18)}</button></div><div class="focus-block"><div><span>TIEMPO PROTEGIDO</span><strong>${saved} h <small>de contexto recuperable</small></strong></div><div class="metric-spark">${[8,12,10,16,18,24,29].map(h=>`<i style="height:${h}px"></i>`).join("")}</div></div></section>
+  </div>`;
 }
+function signalCard(signal,index){const p=personById(store,signal.personId);if(!p)return"";const cls=signal.tone==="risk"?"orange":index===1?"blue":"neon";const action=signal.type==="meeting"?`data-action="brief-meeting" data-id="${esc(signal.entityId)}"`:`data-action="open-person" data-id="${esc(p.id)}"`;const ic=signal.type==="meeting"?"calendar":signal.type==="commitment"?"alert":"spark";return `<button class="signal-card ${cls}" ${action}><small>${esc(signal.title)}</small><strong>${esc(p.name)} — ${esc(signal.body)}</strong><footer><span>${esc(signal.meta)}</span>${icon(ic,17)}</footer></button>`}
 
-function meetingCompact(meeting) {
-  const p = personById(store, meeting.personId);
-  return `<button class="meeting-compact" data-action="brief-meeting" data-id="${esc(meeting.id)}"><div class="date-block"><strong>${esc(new Intl.DateTimeFormat("es-AR", { day: "2-digit" }).format(new Date(meeting.start)))}</strong><span>${esc(new Intl.DateTimeFormat("es-AR", { month: "short" }).format(new Date(meeting.start)).replace(".", ""))}</span></div><div><strong>${esc(meeting.title)}</strong><span>${esc(p?.name || "Sin persona")} · ${esc(new Intl.DateTimeFormat("es-AR", { hour: "2-digit", minute: "2-digit" }).format(new Date(meeting.start)))}</span></div>${icon("arrow", 16)}</button>`;
-}
+function peopleView(){const q=ui.peopleQuery.trim().toLowerCase();const people=store.people.filter(p=>ui.circleFilter==="Todos"||p.circle===ui.circleFilter).filter(p=>!q||[p.name,p.role,p.company,p.city,p.tags.join(" "),p.relation].join(" ").toLowerCase().includes(q)).sort((a,b)=>a.name.localeCompare(b.name,"es"));return `${pageHead("02","PERSONAS","Conocé. Comprendé. Activá.")}<div class="people-toolbar"><label class="inline-search">${icon("search",15)}<input id="people-search" value="${esc(ui.peopleQuery)}" placeholder="Buscar personas, empresas, tags..." /></label><button class="btn btn-primary" data-action="capture-kind" data-kind="person">${icon("plus")} Nueva persona</button></div><div class="filter-chips" style="margin-bottom:7px">${["Todos","Cercano","Estratégico","Activo","Nuevo"].map(c=>`<button class="filter-chip ${ui.circleFilter===c?"active":""}" data-action="people-filter" data-value="${esc(c)}">${esc(c)}</button>`).join("")}<span style="margin-left:auto;color:#676963;font-size:7px">${people.length} PERSONAS</span></div>${people.length?`<section class="people-list">${people.map(personRow).join("")}</section>`:emptyState("search","Sin resultados","Probá otro término o agregá una persona.",`<button class="btn btn-primary" data-action="capture-kind" data-kind="person">Agregar persona</button>`)}<button class="import-strip" data-action="import-csv">${icon("upload",24)}<div><strong>IMPORTAR CONTACTOS</strong><span>Desde un archivo CSV · procesamiento local</span></div><div class="import-lines"></div></button>`}
+function personRow(p){const last=lastInteraction(store,p.id),rel=relationshipState(store,p),pending=openCommitmentsFor(store,p.id).length;return `<article class="person-row" data-action="open-person" data-id="${esc(p.id)}" tabindex="0"><div class="person-main">${avatar(p)}<div><strong>${esc(p.name)}</strong><span>${esc(personMeta(p))}</span></div></div><div class="person-cell-secondary"><span>ÚLTIMO CONTACTO</span><strong>${esc(last?formatRelative(last.date):"Sin historial")}</strong></div><div class="person-cell-secondary"><span>PEND.</span><strong>${pending}</strong></div><div>${circlePill(p.circle)}</div><div>${statePill(rel)}</div><button class="icon-btn row-open" data-action="open-person" data-id="${esc(p.id)}">${icon("arrow")}</button></article>`}
 
-function activityCard(interaction) {
-  const p = personById(store, interaction.personId);
-  return `<button class="activity-card" data-action="open-person" data-id="${esc(interaction.personId)}"><div class="activity-top"><span class="soft-icon">${icon("note", 15)}</span><span>${esc(formatRelative(interaction.date))}</span></div><strong>${esc(interaction.title)}</strong><p>${esc(interaction.notes || "Sin notas")}</p><div class="activity-person">${p ? avatar(p, "avatar-xs") : ""}<span>${esc(p?.name || "Persona eliminada")}</span></div></button>`;
-}
+function networkView(){const people=store.people.filter(p=>ui.networkFilter==="Todos"||p.circle===ui.networkFilter);const circles=["Cercano","Estratégico","Activo","Nuevo"],radii={Cercano:18,"Estratégico":29,Activo:38,Nuevo:46},grouped=Object.fromEntries(circles.map(c=>[c,people.filter(p=>p.circle===c)]));const nodes=circles.flatMap(c=>grouped[c].map((p,i,a)=>{const angle=((Math.PI*2)/Math.max(a.length,1))*i-Math.PI/2+circles.indexOf(c)*.55,r=radii[c];return `<button class="network-node circle-node-${c.toLowerCase().replaceAll("é","e")}" style="left:${50+Math.cos(angle)*r}%;top:${50+Math.sin(angle)*r}%" data-action="open-person" data-id="${esc(p.id)}"><span class="node-avatar">${esc(initials(p.name))}</span></button>`})).join("");const tags=topTags(4),opps=store.opportunities.filter(o=>o.stage!=="Cerrada").length,strong=store.people.filter(p=>["Cercano","Estratégico"].includes(p.circle)).length,meetings=upcomingMeetings(store);return `${pageHead("03","RED","Visualizá el poder de tu red",`<button class="btn btn-ghost" data-action="cycle-network-filter">${icon("filter")} Filtro: ${esc(ui.networkFilter)}</button>`)}<div class="network-layout"><aside class="network-metrics"><div class="net-metric"><strong>${store.people.length}</strong><span>NODOS</span></div><div class="net-metric"><strong>${new Set(store.people.map(p=>p.company).filter(Boolean)).size}</strong><span>COMUNIDADES</span></div><div class="net-metric"><strong>${strong}</strong><span>CONEXIONES<br/>FUERTES</span></div><div class="net-metric"><strong>${opps}</strong><span>OPORTUNIDADES</span></div><button class="net-opportunity" data-action="capture-kind" data-kind="opportunity">VER OPORTUNIDADES ↗</button></aside><section class="card network-card"><div class="network-toolbar"><span class="muted-copy">${people.length} visibles</span></div><div class="orbit-map"><div class="network-center"><strong>TÚ</strong></div>${nodes}</div></section><aside class="network-aside"><section><span class="eyebrow">COMUNIDAD ACTIVA</span><h3>${esc(tags[0]?.name||"Tu red")}</h3><p class="muted-copy">${store.people.length} personas registradas</p></section><section><span class="eyebrow">CONECTADOS</span><div class="connected-avatars">${store.people.slice(0,5).map(p=>avatar(p,"avatar-xs")).join("")}</div></section><section><span class="eyebrow">TEMAS CLAVE</span><div class="topic-chips">${tags.map(t=>`<span class="topic-chip">${esc(t.name)}</span>`).join("")||`<span class="topic-chip">Sin tags</span>`}</div></section><section class="network-event"><span class="eyebrow">PRÓXIMO EVENTO</span><strong>${esc(meetings[0]?.title||"Sin evento próximo")}</strong><span>${meetings[0]?esc(formatDateTime(meetings[0].start)):"Agendá una reunión"}</span></section></aside></div>`}
 
-function peopleView() {
-  const q = ui.peopleQuery.trim().toLowerCase();
-  const people = store.people
-    .filter(p => ui.circleFilter === "Todos" || p.circle === ui.circleFilter)
-    .filter(p => !q || [p.name, p.role, p.company, p.city, p.tags.join(" "), p.relation].join(" ").toLowerCase().includes(q))
-    .sort((a, b) => a.name.localeCompare(b.name, "es"));
+function weekStart(date=new Date()){const d=new Date(date),day=(d.getDay()+6)%7;d.setDate(d.getDate()-day);d.setHours(0,0,0,0);return d}function isSameDay(a,b){return a.getFullYear()===b.getFullYear()&&a.getMonth()===b.getMonth()&&a.getDate()===b.getDate()}
+function calendarWeekView(){const start=weekStart(),days=Array.from({length:7},(_,i)=>{const d=new Date(start);d.setDate(d.getDate()+i);return d}),hours=Array.from({length:10},(_,i)=>8+i);return `<div class="calendar-week"><div class="time-col"><div class="time-head"></div>${hours.map(h=>`<div class="time-label">${String(h).padStart(2,"0")}:00</div>`).join("")}</div>${days.map(day=>{const events=store.meetings.filter(m=>isSameDay(new Date(m.start),day));return `<div class="day-col"><div class="day-head ${isSameDay(day,new Date())?"today":""}"><span>${new Intl.DateTimeFormat("es-AR",{weekday:"short"}).format(day).toUpperCase()}</span><strong>${day.getDate()}</strong></div><div class="time-grid"></div>${events.map((m,i)=>{const d=new Date(m.start),top=42+Math.max(0,(d.getHours()+d.getMinutes()/60-8))*34,tone=i%3===1?"blue":i%3===2?"dark":"";return `<button class="cal-event ${tone}" style="top:${top}px" data-action="brief-meeting" data-id="${esc(m.id)}"><strong>${esc(m.title)}</strong><span>${esc(personById(store,m.personId)?.name||"")}</span></button>`}).join("")}</div>`}).join("")}</div>`}
+function calendarDayView(){const today=new Date(),events=store.meetings.filter(m=>isSameDay(new Date(m.start),today)).sort((a,b)=>new Date(a.start)-new Date(b.start));return `<div class="day-agenda">${events.length?events.map(meetingRow).join(""):emptyState("calendar","Sin reuniones hoy","Agendá una reunión para empezar.",`<button class="btn btn-acid" data-action="capture-kind" data-kind="meeting">Nueva reunión</button>`)}</div>`}
+function calendarMonthView(){const now=new Date(),first=new Date(now.getFullYear(),now.getMonth(),1),offset=(first.getDay()+6)%7,start=new Date(first);start.setDate(first.getDate()-offset);const days=Array.from({length:42},(_,i)=>{const d=new Date(start);d.setDate(start.getDate()+i);return d});return `<div class="month-grid">${days.map(d=>{const count=store.meetings.filter(m=>isSameDay(new Date(m.start),d)).length;return `<div class="month-day ${isSameDay(d,now)?"today":""}"><strong>${d.getDate()}</strong>${count?`<div class="month-event-dot" title="${count} evento(s)"></div>`:""}</div>`}).join("")}</div>`}
+function agendaView(){const meetings=upcomingMeetings(store),next=meetings[0],person=next?personById(store,next.personId):null,commitments=store.commitments.filter(c=>c.status!=="done"),today=new Date(),content=ui.agendaMode==="day"?calendarDayView():ui.agendaMode==="month"?calendarMonthView():calendarWeekView();return `${pageHead("04","AGENDA","Tu tiempo, tu ventaja competitiva",`<button class="btn btn-primary" data-action="capture-kind" data-kind="meeting">${icon("plus")} Nuevo evento</button>`)}<div class="agenda-shell"><aside class="agenda-left"><div class="date-tile"><span>${new Intl.DateTimeFormat("es-AR",{month:"long",year:"numeric"}).format(today).toUpperCase()}</span><strong>${today.getDate()}</strong><b>${new Intl.DateTimeFormat("es-AR",{weekday:"long"}).format(today)}</b></div><div class="next-meeting-card"><span class="eyebrow">PRÓXIMA REUNIÓN</span>${next?`<div class="time">${new Intl.DateTimeFormat("es-AR",{hour:"2-digit",minute:"2-digit"}).format(new Date(next.start))}</div><strong>${esc(person?.name||next.title)}</strong><span>${esc(next.title)}</span><button class="btn" data-action="brief-meeting" data-id="${esc(next.id)}">IR A REUNIÓN ${icon("arrow",13)}</button>`:`<strong style="margin-top:8px">Agenda libre</strong><button class="btn" data-action="capture-kind" data-kind="meeting">AGENDAR ${icon("plus",13)}</button>`}</div><div class="focus-note"><span class="eyebrow">FOCO DE LA TARDE</span><strong>${esc(commitments[0]?.title||"Registrar próximos pasos")}</strong></div></aside><section class="calendar-card"><div class="calendar-toolbar"><div class="view-switch">${[["day","DÍA"],["week","SEMANA"],["month","MES"]].map(([m,l])=>`<button class="${ui.agendaMode===m?"active":""}" data-action="agenda-mode" data-value="${m}">${l}</button>`).join("")}</div></div>${content}</section><aside style="display:grid;grid-template-rows:1fr auto;gap:6px"><section class="agenda-prepare"><span class="eyebrow">PREPÁRATE</span>${person?`<div class="profile-line">${avatar(person)}<div><strong>${esc(person.name)}</strong><span>${esc(personMeta(person))}</span></div></div><span class="eyebrow">TEMAS SUGERIDOS</span><ul class="prepare-list"><li>${esc(person.tags?.[0]||"Contexto actual")}</li><li>${esc(openCommitmentsFor(store,person.id)[0]?.title||"Próximo paso")}</li><li>${esc(opportunitiesFor(store,person.id)[0]?.title||"Actualizar relación")}</li></ul><div class="prepare-docs"><span>ÚLTIMO CONTACTO</span><span>${esc(lastInteraction(store,person.id)?formatRelative(lastInteraction(store,person.id).date):"Sin historial")}</span></div><button class="btn" data-action="open-person" data-id="${esc(person.id)}">VER PERFIL ${icon("arrow",13)}</button>`:`<p class="muted-copy">Cuando tengas una reunión próxima, ORBITA concentra acá el contexto de esa persona.</p>`}</section><section class="protected-time"><span class="eyebrow">TIEMPO PROTEGIDO</span><strong>${Math.max(.5,meetings.length*.6).toFixed(1)} h</strong><span class="muted-copy">esta semana</span><div class="bar-chart">${[9,15,12,25,32].map(h=>`<i style="height:${h}px"></i>`).join("")}</div></section></aside></div>`}
 
-  return `
-    ${pageHead("PERSONAS", "Tu red, persona por persona.", "Cada perfil concentra contexto, historial, pendientes y próximos pasos.", `<button class="btn btn-primary" data-action="capture-kind" data-kind="person">${icon("plus")} Nueva persona</button>`)}
-    <section class="toolbar card-flat">
-      <label class="inline-search">${icon("search")}<input id="people-search" value="${esc(ui.peopleQuery)}" placeholder="Buscar nombre, empresa, tag o contexto…" /></label>
-      <div class="filter-chips">${["Todos", "Cercano", "Estratégico", "Activo", "Nuevo"].map(c => `<button class="filter-chip ${ui.circleFilter === c ? "active" : ""}" data-action="people-filter" data-value="${esc(c)}">${esc(c)}</button>`).join("")}</div>
-      <span class="toolbar-count">${people.length} resultado${people.length === 1 ? "" : "s"}</span>
-    </section>
-    ${people.length ? `<div class="people-list">${people.map(personRow).join("")}</div>` : emptyState("search", "No encontré personas", "Probá otro filtro o agregá una persona nueva.", `<button class="btn btn-primary" data-action="capture-kind" data-kind="person">Agregar persona</button>`)}`;
-}
-
-function personRow(person) {
-  const last = lastInteraction(store, person.id);
-  const rel = relationshipState(store, person);
-  const commitments = openCommitmentsFor(store, person.id).length;
-  return `<article class="person-row" data-action="open-person" data-id="${esc(person.id)}" tabindex="0">
-    <div class="person-main">${avatar(person)}<div><strong>${esc(person.name)}</strong><span>${esc(personMeta(person))}</span></div></div>
-    <div class="person-cell-secondary"><span>Último registro</span><strong>${esc(last ? formatRelative(last.date) : "Sin historial")}</strong></div>
-    <div class="person-cell-secondary"><span>Pendientes</span><strong>${commitments}</strong></div>
-    <div>${circlePill(person.circle)}</div>
-    <div>${statePill(rel)}</div>
-    <button class="icon-btn row-open" aria-label="Abrir ${esc(person.name)}" data-action="open-person" data-id="${esc(person.id)}">${icon("arrow")}</button>
-  </article>`;
-}
-
-function networkView() {
-  const people = store.people.filter(p => ui.networkFilter === "Todos" || p.circle === ui.networkFilter);
-  const circles = ["Cercano", "Estratégico", "Activo", "Nuevo"];
-  const radii = { Cercano: 14, "Estratégico": 25, Activo: 36, Nuevo: 46 };
-  const grouped = Object.fromEntries(circles.map(c => [c, people.filter(p => p.circle === c)]));
-  const nodes = circles.flatMap(circle => grouped[circle].map((p, index, arr) => {
-    const angle = ((Math.PI * 2) / Math.max(arr.length, 1)) * index - Math.PI / 2 + circles.indexOf(circle) * 0.4;
-    const r = radii[circle];
-    const left = 50 + Math.cos(angle) * r;
-    const top = 50 + Math.sin(angle) * r;
-    return `<button class="network-node circle-node-${circle.toLowerCase().replaceAll("é", "e")}" style="left:${left}%;top:${top}%" data-action="open-person" data-id="${esc(p.id)}"><span class="node-avatar">${esc(initials(p.name))}</span><span class="node-label">${esc(p.name.split(" ")[0])}</span></button>`;
-  })).join("");
-
-  return `
-    ${pageHead("RED", "Distancia con significado.", "La posición representa el círculo que vos definís; no es un score automático.", `<button class="btn btn-ghost" data-action="capture-kind" data-kind="person">${icon("plus")} Persona</button>`)}
-    <div class="network-layout">
-      <section class="card network-card">
-        <div class="network-toolbar"><div class="filter-chips">${["Todos", ...circles].map(c => `<button class="filter-chip ${ui.networkFilter === c ? "active" : ""}" data-action="network-filter" data-value="${esc(c)}">${esc(c)}</button>`).join("")}</div><span class="muted-copy">${people.length} visibles</span></div>
-        <div class="orbit-map">
-          <div class="orbit-ring ring-1"><span>Cercano</span></div>
-          <div class="orbit-ring ring-2"><span>Estratégico</span></div>
-          <div class="orbit-ring ring-3"><span>Activo</span></div>
-          <div class="orbit-ring ring-4"><span>Nuevo</span></div>
-          <div class="network-center"><img src="./assets/orbita-mark.svg" alt=""/><strong>YO</strong></div>
-          ${nodes}
-        </div>
-      </section>
-      <aside class="network-aside">
-        <section class="card"><span class="eyebrow">CÍRCULOS</span><h3>Una decisión humana</h3><p class="muted-copy">ORBITA no decide quién “vale más”. Vos definís qué relaciones son cercanas, estratégicas, activas o nuevas. El sistema usa esa intención para ordenar contexto.</p><div class="legend-list">${circles.map(c => `<div><span class="legend-dot ${c.toLowerCase().replaceAll("é", "e")}"></span><strong>${c}</strong><span>${store.people.filter(p => p.circle === c).length}</span></div>`).join("")}</div></section>
-        <section class="card"><span class="eyebrow">REGLA</span><h3>Cadencia, no puntuación</h3><p class="muted-copy">Cada persona tiene una cadencia objetivo. Si pasa más tiempo del elegido sin interacción, ORBITA la trae a “Hoy”.</p></section>
-      </aside>
-    </div>`;
-}
-
-function agendaView() {
-  const meetings = upcomingMeetings(store);
-  const commitments = store.commitments.filter(c => c.status !== "done").sort((a, b) => (a.dueDate || "9999").localeCompare(b.dueDate || "9999"));
-  return `
-    ${pageHead("AGENDA", "Reuniones y compromisos.", "Lo temporal vive en un solo lugar.", `<button class="btn btn-primary" data-action="capture-kind" data-kind="meeting">${icon("plus")} Nueva reunión</button>`)}
-    <div class="agenda-grid">
-      <section class="card agenda-section"><div class="section-head"><div><span class="eyebrow">REUNIONES</span><h2>Próximas</h2></div><span class="section-count">${meetings.length}</span></div>${meetings.length ? `<div class="agenda-list">${meetings.map(meetingRow).join("")}</div>` : emptyState("calendar", "Agenda libre", "Agendá una reunión manualmente para generar contexto previo.", `<button class="btn btn-small" data-action="capture-kind" data-kind="meeting">Agendar</button>`)}</section>
-      <section class="card agenda-section"><div class="section-head"><div><span class="eyebrow">COMPROMISOS</span><h2>Pendientes</h2></div><button class="text-btn" data-action="capture-kind" data-kind="commitment">+ Agregar</button></div>${commitments.length ? `<div class="commitment-list">${commitments.map(commitmentRow).join("")}</div>` : emptyState("check", "Nada pendiente", "Los compromisos abiertos aparecerán acá.")}</section>
-    </div>`;
-}
-
-function meetingRow(meeting) {
-  const p = personById(store, meeting.personId);
-  return `<article class="agenda-row"><div class="agenda-date"><strong>${esc(new Intl.DateTimeFormat("es-AR", { day: "2-digit" }).format(new Date(meeting.start)))}</strong><span>${esc(new Intl.DateTimeFormat("es-AR", { month: "short" }).format(new Date(meeting.start)).replace(".", ""))}</span></div><div class="agenda-main"><strong>${esc(meeting.title)}</strong><span>${esc(formatDateTime(meeting.start))} · ${meeting.durationMin} min</span><button class="person-link" data-action="open-person" data-id="${esc(meeting.personId)}">${esc(p?.name || "Sin persona")}</button></div><div class="agenda-actions"><button class="btn btn-small" data-action="brief-meeting" data-id="${esc(meeting.id)}">${icon("brief", 15)} Brief</button><button class="icon-btn" data-action="edit-meeting" data-id="${esc(meeting.id)}" aria-label="Editar reunión">${icon("edit", 16)}</button></div></article>`;
-}
-
-function commitmentRow(c) {
-  const p = personById(store, c.personId);
-  const overdue = c.dueDate && new Date(`${c.dueDate}T23:59:59`) < new Date();
-  return `<article class="commitment-row"><button class="check-btn" data-action="toggle-commitment" data-id="${esc(c.id)}" aria-label="Completar compromiso">${icon("check", 15)}</button><div><strong>${esc(c.title)}</strong><span>${esc(p?.name || "Sin persona")} · ${c.dueDate ? formatDate(c.dueDate) : "Sin fecha"}</span></div>${overdue ? `<span class="overdue-label">Vencido</span>` : ""}<button class="icon-btn" data-action="edit-commitment" data-id="${esc(c.id)}" aria-label="Editar compromiso">${icon("edit", 16)}</button></article>`;
-}
-
-function dataView() {
-  const bytes = new Blob([JSON.stringify(store)]).size;
-  return `
-    ${pageHead("DATOS", "Tu información, bajo tu control.", "En esta versión todo se carga manualmente y se guarda localmente en este navegador.")}
-    <div class="data-grid">
-      <section class="card data-hero"><div class="data-icon">${icon("database", 28)}</div><div><span class="eyebrow">ALMACENAMIENTO ACTUAL</span><h2>Local-first</h2><p>Ningún dato de esta maqueta se envía a un servidor. Exportá un backup regularmente si querés conservarlo entre navegadores o equipos.</p></div><div class="data-stat"><strong>${(bytes / 1024).toFixed(1)} KB</strong><span>guardados</span></div></section>
-
-      <section class="card"><div class="section-head"><div><span class="eyebrow">EXPORTAR</span><h2>Sacá tus datos</h2></div></div><div class="export-list">
-        <button data-action="export-json"><span class="export-icon">${icon("download")}</span><div><strong>Backup completo</strong><span>JSON · reimportable en ORBITA</span></div>${icon("arrow",16)}</button>
-        <button data-action="export-csv"><span class="export-icon">${icon("download")}</span><div><strong>Personas</strong><span>CSV · abre en Excel / Sheets</span></div>${icon("arrow",16)}</button>
-        <button data-action="export-report"><span class="export-icon">${icon("download")}</span><div><strong>Informe de red</strong><span>Markdown · lectura humana</span></div>${icon("arrow",16)}</button>
-      </div></section>
-
-      <section class="card"><div class="section-head"><div><span class="eyebrow">IMPORTAR</span><h2>Restaurar un backup</h2></div></div><p class="muted-copy">Importá un JSON exportado por ORBITA. Antes de reemplazar el estado actual validamos la estructura básica.</p><button class="btn btn-ghost full-btn" data-action="import-json">${icon("upload")} Elegir archivo JSON</button></section>
-
-      <section class="card"><div class="section-head"><div><span class="eyebrow">PERFIL</span><h2>Tu espacio</h2></div><button class="text-btn" data-action="edit-profile">Editar</button></div><dl class="profile-dl"><div><dt>Nombre</dt><dd>${esc(store.profile.name)}</dd></div><div><dt>Rol</dt><dd>${esc(store.profile.role)}</dd></div><div><dt>Foco</dt><dd>${esc(store.profile.focus)}</dd></div></dl></section>
-
-      <section class="card danger-card"><div><span class="eyebrow">MANTENIMIENTO</span><h2>Reiniciar datos</h2><p class="muted-copy">Podés volver a la demo inicial o empezar desde cero. Estas acciones reemplazan el estado guardado.</p></div><div class="danger-actions"><button class="btn btn-ghost" data-action="reset-demo">${icon("refresh")} Restaurar demo</button><button class="btn btn-danger" data-action="erase-all">${icon("trash")} Empezar vacío</button></div></section>
-    </div>`;
-}
+function activityRows(limit=5){return [...store.interactions].sort((a,b)=>new Date(b.date)-new Date(a.date)).slice(0,limit).map(i=>{const p=personById(store,i.personId);return `<button class="recent-row" data-action="open-person" data-id="${esc(i.personId)}"><span class="soft-icon">${icon("note",12)}</span><span><strong>${esc(i.title)}</strong><span>${esc(p?.name||"")} · ${esc(formatRelative(i.date))}</span></span><span>${esc(i.type)}</span></button>`}).join("")}
+function dataSummary(){const counts=Object.fromEntries(["Cercano","Estratégico","Activo","Nuevo"].map(c=>[c,store.people.filter(p=>p.circle===c).length])),total=Math.max(store.people.length,1),recent=store.people.filter(p=>Date.now()-new Date(p.createdAt)<30*864e5).length;return `<div class="metric-grid"><div class="metric-card blue"><small>RELACIONES ACTIVAS</small><strong>${store.people.length}</strong><span>▲ red registrada</span><div class="mini-line"></div></div><div class="metric-card paper"><small>NUEVAS CONEXIONES ESTE MES</small><strong>${recent}</strong><span>▲ crecimiento orgánico</span><div class="mini-line"></div></div><div class="metric-card acid"><small>INTERACCIONES ESTA SEMANA</small><strong>${interactionsThisWeek()}</strong><span>▲ actividad registrada</span><div class="mini-line"></div></div><div class="metric-card"><small>TIEMPO AHORRADO ESTE MES</small><strong>${Math.max(.4,store.interactions.length*.38).toFixed(1)} h</strong><span>contexto accesible</span><div class="mini-line"></div></div></div><div class="data-bottom"><section class="data-panel"><span class="eyebrow">ACTIVIDAD RECIENTE</span>${activityRows(5)||`<p class="muted-copy">Sin actividad.</p>`}</section><section class="data-panel"><span class="eyebrow">DISTRIBUCIÓN DE TU RED</span><div class="dist-wrap"><div class="donut-holder"><div class="donut"></div><div class="donut-center"><strong>${store.people.length}</strong><span>NODOS</span></div></div><div class="dist-legend">${[["#2747ff","Estratégicas",counts.Estratégico],["#dcff00","Cercanas",counts.Cercano],["#62b36d","Activas",counts.Activo],["#6d685f","Nuevas",counts.Nuevo]].map(([c,n,v])=>`<div><i style="background:${c}"></i><span>${n}</span><strong>${Math.round(v/total*100)}%</strong></div>`).join("")}</div></div></section><section class="data-panel"><span class="eyebrow">INSIGHTS CLAVE</span><div class="insight-list"><div class="insight">${icon("link",15)}<div><strong>${store.people.filter(p=>relationshipState(store,p).tone==="good").length} relaciones están al día</strong><span>Seguí registrando contexto útil.</span></div></div><div class="insight">${icon("clock",15)}<div><strong>${computeSignals(store).length} señales requieren atención</strong><span>Prioridad calculada localmente.</span></div></div><div class="insight">${icon("people",15)}<div><strong>${topTags(1)[0]?.name||"Sin tema dominante"}</strong><span>Es el tema más repetido en tu red.</span></div></div></div></section></div>`}
+function dataRelations(){return `<section class="data-panel"><div class="section-head"><div><span class="eyebrow">RELACIONES</span><h2>Estado de tu red</h2></div><button class="btn btn-small" data-route="people">Abrir personas</button></div><div class="people-list" style="margin-top:10px">${store.people.slice(0,12).map(personRow).join("")||`<p class="muted-copy" style="padding:12px">Sin personas.</p>`}</div></section>`}
+function dataConnections(){const tags=topTags(8);return `<div class="data-bottom" style="grid-template-columns:1fr 1fr"><section class="data-panel"><span class="eyebrow">CONEXIONES</span><h2>Mapa por intención</h2><p class="muted-copy">La red se organiza por círculos definidos por vos; ORBITA no puntúa el valor humano.</p><div class="dist-wrap"><div class="donut-holder"><div class="donut"></div><div class="donut-center"><strong>${store.people.length}</strong><span>NODOS</span></div></div><div class="dist-legend">${["Cercano","Estratégico","Activo","Nuevo"].map((c,i)=>`<div><i style="background:${["#dcff00","#2747ff","#62b36d","#6d685f"][i]}"></i><span>${c}</span><strong>${store.people.filter(p=>p.circle===c).length}</strong></div>`).join("")}</div></div><button class="btn btn-small" style="margin-top:14px" data-route="network">Abrir mapa de red</button></section><section class="data-panel"><span class="eyebrow">TEMAS DE LA RED</span><h2>Contexto compartido</h2><div class="topic-chips">${tags.map(t=>`<span class="topic-chip">${esc(t.name)} · ${t.count}</span>`).join("")||`<span class="muted-copy">Todavía no hay tags.</span>`}</div></section></div>`}
+function dataActivity(){return `<section class="data-panel"><div class="section-head"><div><span class="eyebrow">ACTIVIDAD</span><h2>Historial manual</h2></div><button class="btn btn-small" data-action="capture-kind" data-kind="interaction">Registrar</button></div><div style="margin-top:10px">${activityRows(20)||`<p class="muted-copy">Sin actividad registrada.</p>`}</div></section>`}
+function dataFiles(){return `<div class="data-bottom" style="grid-template-columns:1fr 1fr"><section class="data-panel"><span class="eyebrow">EXPORTAR</span><h2>Descargar información</h2><div class="export-list"><button data-action="export-json"><span class="export-icon">${icon("download")}</span><div><strong>Backup completo</strong><span>JSON reimportable</span></div>${icon("arrow",14)}</button><button data-action="export-csv"><span class="export-icon">${icon("download")}</span><div><strong>Personas</strong><span>CSV para Excel / Sheets</span></div>${icon("arrow",14)}</button><button data-action="export-report"><span class="export-icon">${icon("download")}</span><div><strong>Informe de red</strong><span>Markdown de lectura humana</span></div>${icon("arrow",14)}</button></div></section><section class="data-panel"><span class="eyebrow">IMPORTAR</span><h2>Traer información</h2><div class="export-list"><button data-action="import-json"><span class="export-icon">${icon("upload")}</span><div><strong>Backup ORBITA</strong><span>Reemplaza el estado actual tras confirmar</span></div>${icon("arrow",14)}</button><button data-action="import-csv"><span class="export-icon">${icon("upload")}</span><div><strong>Contactos CSV</strong><span>Agrega personas a tu red</span></div>${icon("arrow",14)}</button></div></section></div>`}
+function dataSettings(){const bytes=new Blob([JSON.stringify(store)]).size;return `<div class="data-bottom" style="grid-template-columns:1fr 1fr"><section class="data-panel"><div class="section-head"><div><span class="eyebrow">PERFIL</span><h2>Tu espacio</h2></div><button class="text-btn" data-action="edit-profile">Editar</button></div><dl class="profile-dl"><div><dt>Nombre</dt><dd>${esc(store.profile.name)}</dd></div><div><dt>Rol</dt><dd>${esc(store.profile.role)}</dd></div><div><dt>Foco</dt><dd>${esc(store.profile.focus)}</dd></div><div><dt>Almacenamiento</dt><dd>${(bytes/1024).toFixed(1)} KB local</dd></div></dl></section><section class="danger-card"><span class="eyebrow">MANTENIMIENTO</span><h2>Reiniciar datos</h2><p class="muted-copy">Estas acciones reemplazan el estado guardado.</p><div class="danger-actions"><button class="btn btn-ghost" data-action="reset-demo">${icon("refresh")} Restaurar demo</button><button class="btn btn-danger" data-action="erase-all">${icon("trash")} Empezar vacío</button></div></section></div>`}
+function dataView(){const tab=ui.dataTab,content=tab==="summary"?dataSummary():tab==="relations"?dataRelations():tab==="connections"?dataConnections():tab==="activity"?dataActivity():tab==="files"?dataFiles():dataSettings();return `${pageHead("05","DATOS","Información que impulsa decisiones",`<button class="btn btn-primary" data-action="export-report">${icon("download")} Exportar informe</button>`)}<div class="data-layout"><aside class="data-nav">${[["summary","database","Resumen"],["relations","people","Relaciones"],["connections","network","Conexiones"],["activity","note","Actividad"],["files","archive","Archivos"],["settings","refresh","Configuración"]].map(([id,ic,label])=>`<button class="${tab===id?"active":""}" data-action="data-tab" data-value="${id}">${icon(ic,14)} ${label}</button>`).join("")}</aside><section class="data-content">${content}</section></div>`}
 
 function openPersonDrawer(personId) {
   const person = personById(store, personId);
@@ -690,6 +549,10 @@ function handleAction(target) {
   else if (action === "done-meeting") { const m = store.meetings.find(x=>x.id===id); if (!m) return; m.status="done"; closeDrawer(); saveStore("Reunión marcada como realizada"); }
   else if (action === "people-filter") { ui.circleFilter = el.dataset.value; renderCurrentRoute(); }
   else if (action === "network-filter") { ui.networkFilter = el.dataset.value; renderCurrentRoute(); }
+  else if (action === "cycle-network-filter") { const opts=["Todos","Cercano","Estratégico","Activo","Nuevo"]; ui.networkFilter=opts[(opts.indexOf(ui.networkFilter)+1)%opts.length]; renderCurrentRoute(); }
+  else if (action === "agenda-mode") { ui.agendaMode=el.dataset.value||"week"; renderCurrentRoute(); }
+  else if (action === "data-tab") { ui.dataTab=el.dataset.value||"summary"; renderCurrentRoute(); }
+  else if (action === "import-csv") importCsvFile.click();
   else if (action === "export-json") { downloadText(`orbita-backup-${new Date().toISOString().slice(0,10)}.json`, JSON.stringify(store,null,2), "application/json"); toast("Backup descargado"); }
   else if (action === "export-csv") { downloadText(`orbita-personas-${new Date().toISOString().slice(0,10)}.csv`, "\uFEFF"+peopleToCSV(store), "text/csv;charset=utf-8"); toast("CSV descargado"); }
   else if (action === "export-report") { downloadText(`orbita-informe-${new Date().toISOString().slice(0,10)}.md`, reportToMarkdown(store), "text/markdown;charset=utf-8"); toast("Informe descargado"); }
@@ -704,7 +567,8 @@ function handleAction(target) {
 document.addEventListener("click", event => handleAction(event.target));
 document.addEventListener("keydown", event => {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); commandShell.classList.contains("open") ? closeCommand() : openCommand(); return; }
-  if (event.key === "Escape") { if (commandShell.classList.contains("open")) closeCommand(); else if (modalShell.classList.contains("open")) closeModal(); else if (drawerShell.classList.contains("open")) closeDrawer(); else closeMobileNav(); }
+  if (event.key === "Escape") { if (commandShell.classList.contains("open")) closeCommand(); else if (modalShell.classList.contains("open")) closeModal(); else if (drawerShell.classList.contains("open")) closeDrawer(); else closeMobileNav(); return; }
+  if ((event.key === "Enter" || event.key === " ") && event.target.matches('[tabindex][data-action]')) { event.preventDefault(); handleAction(event.target); }
 });
 
 document.addEventListener("input", event => {
@@ -734,6 +598,18 @@ importFile.addEventListener("change", async () => {
   } catch {
     toast("El archivo no parece ser un backup válido de ORBITA.", "warn");
   }
+});
+
+importCsvFile.addEventListener("change", async () => {
+  const file=importCsvFile.files?.[0]; importCsvFile.value=""; if(!file)return;
+  try {
+    const contacts=parseContactsCSV(await file.text());
+    const existing=new Set(store.people.map(p=>(p.email||`${p.name}|${p.company}`).trim().toLowerCase()));
+    let added=0, skipped=0;
+    for(const contact of contacts){const key=(contact.email||`${contact.name}|${contact.company}`).trim().toLowerCase();if(existing.has(key)){skipped++;continue;}existing.add(key);store.people.push({id:makeId("p"),...contact,linkedin:"",circle:"Nuevo",cadenceDays:30,nextFollowUp:"",notes:"",createdAt:new Date().toISOString()});added++;}
+    if(!added) throw new Error("Todos los contactos ya existen");
+    saveStore(`${added} contacto${added===1?"":"s"} importado${added===1?"":"s"}${skipped?` · ${skipped} duplicado${skipped===1?"":"s"} omitido${skipped===1?"":"s"}`:""}`); go("people");
+  } catch(error){ toast(`No pude importar el CSV: ${error.message}`,"warn"); }
 });
 
 window.addEventListener("hashchange", renderCurrentRoute);

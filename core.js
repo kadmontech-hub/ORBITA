@@ -303,3 +303,17 @@ export function reportToMarkdown(store, now = new Date()) {
   }
   return lines.join("\n");
 }
+
+export function parseContactsCSV(text) {
+  const raw=String(text??"").replace(/^\uFEFF/,"").trim();
+  if(!raw) throw new Error("CSV vacío");
+  const parseLine=line=>{const out=[];let cur="",quoted=false;for(let i=0;i<line.length;i++){const ch=line[i];if(ch==='"'){if(quoted&&line[i+1]==='"'){cur+='"';i++;}else quoted=!quoted}else if(ch===","&&!quoted){out.push(cur);cur=""}else cur+=ch}out.push(cur);return out.map(v=>v.trim())};
+  const lines=raw.split(/\r?\n/).filter(Boolean),header=parseLine(lines[0]).map(h=>h.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,""));
+  const find=(...names)=>names.map(n=>header.indexOf(n)).find(i=>i>=0)??-1;
+  const idx={name:find("nombre","name","nombre y apellido"),role:find("rol","role","cargo"),company:find("empresa","company","proyecto"),email:find("email","correo"),phone:find("telefono","phone"),city:find("ciudad","city"),tags:find("tags","etiquetas"),relation:find("contexto","relacion","relation")};
+  if(idx.name<0) throw new Error("Falta columna nombre/name");
+  const people=[];
+  for(const line of lines.slice(1)){const row=parseLine(line),get=k=>idx[k]>=0?(row[idx[k]]||"").trim():"",name=get("name");if(!name)continue;people.push({name,role:get("role"),company:get("company"),city:get("city"),email:get("email"),phone:get("phone"),relation:get("relation"),tags:get("tags").split(/[;|]/).map(x=>x.trim()).filter(Boolean)})}
+  if(!people.length) throw new Error("No se encontraron filas válidas");
+  return people;
+}

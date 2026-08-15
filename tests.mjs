@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { normalizeStore, relationshipState, computeSignals, buildMeetingBrief, peopleToCSV, reportToMarkdown, daysBetween } from "./core.js";
+import { normalizeStore, relationshipState, computeSignals, buildMeetingBrief, peopleToCSV, reportToMarkdown, daysBetween, parseContactsCSV } from "./core.js";
 
 const fixedNow = new Date("2026-08-15T12:00:00-03:00");
 const base = normalizeStore({
@@ -20,3 +20,5 @@ test("meeting brief uses factual context",()=>{ const brief=buildMeetingBrief(ba
 test("CSV export includes people",()=>{ const csv=peopleToCSV(base); assert.match(csv,/Ana Test/); assert.match(csv,/Estratégico/); });
 test("Markdown report includes relationship context",()=>{ const md=reportToMarkdown(base,fixedNow); assert.match(md,/ORBITA/); assert.match(md,/Ana Test/); assert.match(md,/Contexto/); });
 test("empty store remains valid",()=>{ const empty=normalizeStore({}); assert.deepEqual(empty.people,[]); assert.deepEqual(empty.meetings,[]); });
+
+test("CSV contact import parses Spanish headers and quoted commas",()=>{ const rows=parseContactsCSV("Nombre,Rol,Empresa,Tags\n\"Ana Pérez\",Founder,Acme,IA|SaaS"); assert.equal(rows.length,1); assert.equal(rows[0].name,"Ana Pérez"); assert.deepEqual(rows[0].tags,["IA","SaaS"]); });

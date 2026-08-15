@@ -13,8 +13,8 @@ const hoursFromNow = (hours, minute = 0) => {
 };
 
 export const seedStore = {
-  schemaVersion: 2,
-  profile: { name: "Mi espacio", role: "Founder", focus: "Networking profesional" },
+  schemaVersion: 3,
+  profile: { name: "Mi espacio", role: "Founder", focus: "Networking profesional", onboardingComplete: false, goals: ["followups", "meetings", "network"], defaultCadenceDays: 30 },
   people: [
     { id: "p_sofia", name: "Sofía Martínez", role: "Founder", company: "Lumen", city: "Buenos Aires", email: "sofia@example.com", phone: "+54 11 5555 0101", linkedin: "https://www.linkedin.com", circle: "Cercano", cadenceDays: 14, nextFollowUp: dateOnly(3), relation: "Fundadora con visión complementaria. Conversaciones frecuentes sobre producto, comunidad y crecimiento.", notes: "Quiere ver una demo temprana de ORBITA.", tags: ["Founder", "Producto", "SaaS"], createdAt: isoDays(-80) },
     { id: "p_mateo", name: "Mateo Fernández", role: "Angel Investor", company: "Northline", city: "Buenos Aires", email: "mateo@example.com", phone: "+54 11 5555 0102", linkedin: "https://www.linkedin.com", circle: "Estratégico", cadenceDays: 15, nextFollowUp: dateOnly(-1), relation: "Relación profesional de alto potencial. Interés mutuo en infraestructura de IA y founders técnicos.", notes: "Pidió que le avises cuando exista una demo navegable.", tags: ["Investor", "Fintech", "AI"], createdAt: isoDays(-120) },

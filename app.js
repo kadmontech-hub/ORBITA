@@ -3,10 +3,13 @@ import {
   deepClone, makeId, normalizeStore, personById, interactionsFor, lastInteraction,
   relationshipState, openCommitmentsFor, opportunitiesFor, upcomingMeetings,
   computeSignals, buildMeetingBrief, formatDate, formatDateTime, formatRelative,
-  peopleToCSV, reportToMarkdown, parseContactsCSV
+  peopleToCSV, reportToMarkdown, parseContactsCSV, auditStore, repairStore
 } from "./core.js";
+import { bootstrapAuth, cloudIsConfigured, hydrateUser, requestPasswordReset, signIn, signOut, signUp, updatePassword, useLocalMode } from "./auth.js";
+import { loadCloudWorkspace, saveCloudWorkspace, testCloudConnection } from "./cloud.js";
 
-const STORAGE_KEY = "orbita.store.v2";
+const LEGACY_STORAGE_KEY = "orbita.store.v2";
+const STORAGE_PREFIX = "orbita.store.v3";
 const ROUTES = {
   today: "Hoy",
   people: "Personas",
@@ -23,10 +26,15 @@ const ui = {
   captureKind: "",
   agendaMode: "week",
   agendaAnchor: new Date().toISOString().slice(0,10),
-  dataTab: "summary"
+  dataTab: "summary",
+  onboardingStep: 0
 };
 
-let store = loadStore();
+let authSession = null;
+let authRecovery = false;
+let syncTimer = null;
+let syncStatus = "local";
+let store = normalizeStore({});
 
 const viewRoot = document.querySelector("#view-root");
 const routeTitle = document.querySelector("#route-title");
@@ -42,6 +50,13 @@ const sidebar = document.querySelector("#sidebar");
 const mobileScrim = document.querySelector("#mobile-scrim");
 const importFile = document.querySelector("#import-file");
 const importCsvFile = document.querySelector("#import-csv-file");
+const appRoot = document.querySelector("#app");
+const authShell = document.querySelector("#auth-shell");
+const authContent = document.querySelector("#auth-content");
+const onboardingShell = document.querySelector("#onboarding-shell");
+const onboardingContent = document.querySelector("#onboarding-content");
+const syncChip = document.querySelector("#sync-chip");
+const syncLabel = document.querySelector("#sync-label");
 
 const iconPaths = {
   home: '<path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10.5V20h13v-9.5M9.5 20v-6h5v6"/>',
@@ -72,7 +87,11 @@ const iconPaths = {
   more: '<circle cx="5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1" fill="currentColor" stroke="none"/>',
   filter: '<path d="M4 6h16M7 12h10M10 18h4"/>',
   refresh: '<path d="M20 6v5h-5"/><path d="M4 18v-5h5"/><path d="M18.5 9A7 7 0 0 0 6 6l-2 2M5.5 15A7 7 0 0 0 18 18l2-2"/>',
-  archive: '<path d="M3 5h18v4H3zM5 9v11h14V9M10 13h4"/>'
+  archive: '<path d="M3 5h18v4H3zM5 9v11h14V9M10 13h4"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9a2.6 2.6 0 1 1 4.7 1.6c-.9 1-2.3 1.2-2.3 3"/><path d="M12 17h.01"/>',
+  cloud: '<path d="M6 19h11a4 4 0 0 0 .6-8A6 6 0 0 0 6.2 9.5 4.8 4.8 0 0 0 6 19Z"/>',
+  shield: '<path d="M12 3 5 6v5c0 4.5 2.8 8 7 10 4.2-2 7-5.5 7-10V6Z"/><path d="m9 12 2 2 4-4"/>',
+  logout: '<path d="M10 5H5v14h5"/><path d="M14 8l4 4-4 4M8 12h10"/>'
 };
 
 function icon(name, size = 18) {
@@ -101,37 +120,86 @@ function safeExternalUrl(value = "") {
   }
 }
 
-function loadStore() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return normalizeStore(deepClone(seedStore));
-    const parsed = normalizeStore(JSON.parse(raw));
-    const legacyIds = new Set(["p_sofia","p_mateo","p_vale","p_tomas","p_julieta","p_bruno"]);
-    const isUntouchedLegacyDemo = parsed.people.length === 6 && parsed.people.every(p => legacyIds.has(p.id));
-    if (isUntouchedLegacyDemo) {
-      const merged = deepClone(parsed);
-      for (const key of ["people","interactions","commitments","opportunities","meetings"]) {
-        const existing = new Set(merged[key].map(x => x.id));
-        for (const entity of seedStore[key]) if (!existing.has(entity.id)) merged[key].push(deepClone(entity));
-      }
-      return normalizeStore(merged);
-    }
-    return parsed;
-  } catch {
-    return normalizeStore(deepClone(seedStore));
-  }
+function storageKey() {
+  const scope = authSession?.mode === "cloud" ? authSession.user?.id : "local";
+  return `${STORAGE_PREFIX}.${scope || "local"}`;
 }
 
-function saveStore(message = "Guardado") {
+function legacyStore() {
+  try {
+    const raw = localStorage.getItem(LEGACY_STORAGE_KEY);
+    return raw ? normalizeStore(JSON.parse(raw)) : null;
+  } catch { return null; }
+}
+
+function loadStore({ allowLegacy = false } = {}) {
+  try {
+    const raw = localStorage.getItem(storageKey());
+    if (raw) return normalizeStore(JSON.parse(raw));
+    if (allowLegacy) {
+      const legacy = legacyStore();
+      if (legacy) return legacy;
+    }
+  } catch { /* normalization fallback below */ }
+  return normalizeStore({});
+}
+
+function setSyncStatus(status, label = "") {
+  syncStatus = status;
+  if (!syncChip || !syncLabel) return;
+  syncChip.dataset.status = status;
+  syncLabel.textContent = label || (status === "synced" ? "SINCRONIZADO" : status === "syncing" ? "GUARDANDO…" : status === "error" ? "ERROR SYNC" : "LOCAL");
+}
+
+function saveStore(message = "Guardado", { sync = true } = {}) {
   store.updatedAt = new Date().toISOString();
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+    localStorage.setItem(storageKey(), JSON.stringify(store));
   } catch {
     toast("No pude guardar en este navegador. Exportá un backup antes de continuar.", "warn");
   }
+  if (authSession?.mode === "cloud" && sync) scheduleCloudSync();
+  else setSyncStatus("local");
   renderCurrentRoute();
   updateSignalBadge();
   if (message) toast(message);
+}
+
+function scheduleCloudSync() {
+  clearTimeout(syncTimer);
+  setSyncStatus("syncing");
+  syncTimer = setTimeout(async () => {
+    try {
+      const session = authSession;
+      if (!session?.user?.id) return;
+      await saveCloudWorkspace(session.user.id, store);
+      setSyncStatus("synced");
+    } catch (error) {
+      console.error("ORBITA cloud sync", error);
+      setSyncStatus("error");
+      toast("Tus cambios quedaron guardados localmente, pero no pude sincronizar la nube.", "warn");
+    }
+  }, 700);
+}
+
+async function syncNow({ quiet = false } = {}) {
+  if (authSession?.mode !== "cloud" || !authSession.user?.id) {
+    setSyncStatus("local");
+    if (!quiet) toast("Este espacio está en modo local.");
+    return false;
+  }
+  try {
+    setSyncStatus("syncing");
+    await saveCloudWorkspace(authSession.user.id, store);
+    setSyncStatus("synced");
+    if (!quiet) toast("Espacio sincronizado");
+    return true;
+  } catch (error) {
+    console.error(error);
+    setSyncStatus("error");
+    if (!quiet) toast("No pude sincronizar. Tus datos locales siguen a salvo.", "warn");
+    return false;
+  }
 }
 
 function currentRoute() {
@@ -144,7 +212,8 @@ function go(route) {
 }
 
 function pageHead(index, title, description = "", actions = "") {
-  return `<header class="page-head"><div class="page-title-wrap"><span class="page-index">${esc(index)}</span><div><h1>${esc(title)}</h1>${description ? `<p>${esc(description)}</p>` : ""}</div></div>${actions ? `<div class="page-actions">${actions}</div>` : ""}</header>`;
+  const help = `<button class="icon-btn page-help" data-action="open-help" aria-label="Ayuda sobre ${esc(title)}" title="Ayuda">${icon("help",17)}</button>`;
+  return `<header class="page-head"><div class="page-title-wrap"><span class="page-index">${esc(index)}</span><div><h1>${esc(title)}</h1>${description ? `<p>${esc(description)}</p>` : ""}</div></div><div class="page-actions">${actions}${help}</div></header>`;
 }
 function initials(name) {
   return String(name || "?").trim().split(/\s+/).slice(0, 2).map(x => x[0]?.toUpperCase()).join("") || "?";
@@ -171,6 +240,7 @@ function emptyState(iconName, title, body, action = "") {
 }
 
 function renderCurrentRoute() {
+  if (!authSession) return;
   const route = currentRoute();
   routeTitle.textContent = ROUTES[route];
   document.querySelector("#profile-name").textContent = store.profile.name || "Mi espacio";
@@ -188,24 +258,30 @@ function updateSignalBadge() {
 
 function relationshipPulse() {
   if (!store.people.length) return 0;
-  const signals=computeSignals(store), risk=signals.filter(s=>s.tone==="risk").length, warn=signals.filter(s=>s.tone==="warn").length;
-  const recent=store.people.filter(p=>["good","neutral"].includes(relationshipState(store,p).tone)).length;
-  return Math.max(28,Math.min(98,Math.round(78+(recent/store.people.length)*20-risk*4-warn*2)));
+  const inCadence = store.people.filter(person => ["good", "neutral"].includes(relationshipState(store, person).tone)).length;
+  return Math.round((inCadence / store.people.length) * 100);
 }
 function topTags(limit=4){const counts=new Map();store.people.flatMap(p=>p.tags||[]).forEach(t=>counts.set(t,(counts.get(t)||0)+1));return [...counts.entries()].sort((a,b)=>b[1]-a[1]).slice(0,limit).map(([name,count])=>({name,count}))}
 function interactionsThisWeek(){const d=new Date();d.setDate(d.getDate()-7);return store.interactions.filter(i=>new Date(i.date)>=d).length}
+function donutBackground(counts){
+  const values=[counts.Estratégico||0,counts.Cercano||0,counts.Activo||0,counts.Nuevo||0],total=Math.max(values.reduce((a,b)=>a+b,0),1),colors=["#2747ff","#dcff00","#62b36d","#413d36"];
+  let cursor=0;const parts=[];values.forEach((value,index)=>{const start=cursor;cursor+=value/total*100;parts.push(`${colors[index]} ${start.toFixed(2)}% ${cursor.toFixed(2)}%`)});
+  if(values.every(v=>v===0))return "background:#252622";
+  return `background:conic-gradient(${parts.join(",")})`;
+}
 
 function todayView(){
   const signals=computeSignals(store).slice(0,3),meetings=upcomingMeetings(store).slice(0,3),pulse=relationshipPulse();
   const risky=store.people.filter(p=>["warn","risk"].includes(relationshipState(store,p).tone)).length;
-  const saved=Math.max(.4,store.interactions.length*.38+store.commitments.length*.27+store.meetings.length*.45).toFixed(1);
+  const contextualized=store.people.filter(p=>Boolean(p.relation||p.notes||(p.tags||[]).length)).length;
+  const openCommitments=store.commitments.filter(c=>c.status!=="done").length;
   if(!store.people.length)return `${pageHead("01","HOY","Tu centro de mando relacional")}<section class="onboarding-card"><div class="onboarding-mark">${icon("network",30)}</div><h2>Construí tu primera órbita</h2><p>Agregá una persona y registrá una interacción real. ORBITA empieza a ordenar el contexto desde ahí.</p><button class="btn btn-acid" data-action="capture-kind" data-kind="person">${icon("plus")} Agregar primera persona</button></section>`;
   return `${pageHead("01","HOY","Tu centro de mando relacional",`<span class="date-chip">${esc(new Intl.DateTimeFormat("es-AR",{day:"2-digit",month:"short",year:"numeric"}).format(new Date()).toUpperCase())}</span>`)}
   <div class="today-layout">
-    <section class="pulse-card"><span class="pulse-label">TU PULSO RELACIONAL</span><strong class="pulse-number">${pulse}</strong><div class="pulse-foot"><span>SALUD DE RED</span><b>▲ ${Math.max(1,risky)} señal${risky===1?"":"es"} activa${risky===1?"":"s"}</b></div></section>
+    <section class="pulse-card"><span class="pulse-label">TU PULSO RELACIONAL</span><strong class="pulse-number">${pulse}</strong><div class="pulse-foot"><span>EN CADENCIA</span><b>${risky} fuera de cadencia</b></div></section>
     <section class="card movement-card"><div class="section-head"><span class="eyebrow">PRÓXIMOS MOVIMIENTOS</span><button class="text-btn" data-action="capture-kind" data-kind="meeting">+ Agendar</button></div><div class="movement-list">${meetings.length?meetings.map(m=>{const p=personById(store,m.personId);return `<div class="movement-row-shell"><button class="movement-row" data-action="brief-meeting" data-id="${esc(m.id)}"><div><strong>${esc(m.title)}</strong><span>${esc(formatDateTime(m.start))}${p?` · ${esc(p.name)}`:""}</span></div>${icon("arrow",15)}</button><button class="icon-btn inline-edit" data-action="edit-meeting" data-id="${esc(m.id)}" aria-label="Editar ${esc(m.title)}" title="Editar reunión">${icon("edit",14)}</button></div>`}).join(""):`<button class="movement-row" data-action="capture-kind" data-kind="meeting"><div><strong>Agendá tu próximo movimiento</strong><span>No hay reuniones próximas</span></div>${icon("arrow",15)}</button>`}</div></section>
     <section class="signals-panel"><div class="signals-title"><strong>SEÑALES IMPORTANTES</strong><button class="text-btn" data-route="people">VER TODAS</button></div><div class="signal-cards">${signals.length?signals.map((s,i)=>signalCard(s,i)).join(""):`<button class="signal-card neon" data-action="capture-kind" data-kind="interaction"><small>Red en orden</small><strong>No hay señales urgentes. Registrá una interacción nueva.</strong><footer><span>Ahora</span>${icon("spark",17)}</footer></button>`}</div></section>
-    <section class="focus-strip"><div class="focus-block"><div><span>TU FOCO DE HOY</span><strong>${risky?`Reactivar ${risky} relación${risky===1?"":"es"}`:"Registrar una conversación valiosa"}</strong></div><button class="focus-arrow" data-route="people" aria-label="Abrir personas">${icon("arrow",18)}</button></div><div class="focus-block"><div><span>CONTEXTO DISPONIBLE</span><strong>${saved} h <small>de información recuperable</small></strong></div><div class="metric-spark">${[8,12,10,16,18,24,29].map(h=>`<i style="height:${h}px"></i>`).join("")}</div></div></section>
+    <section class="focus-strip"><div class="focus-block"><div><span>TU FOCO DE HOY</span><strong>${risky?`Reactivar ${risky} relación${risky===1?"":"es"}`:"Registrar una conversación valiosa"}</strong></div><button class="focus-arrow" data-route="people" aria-label="Abrir personas">${icon("arrow",18)}</button></div><div class="focus-block"><div><span>MEMORIA RELACIONAL</span><strong>${store.interactions.length} registros <small>en ${contextualized} relaciones con contexto</small></strong></div><span class="focus-fact">${openCommitments} compromisos abiertos</span></div></section>
   </div>`;
 }
 function signalCard(signal,index){const p=personById(store,signal.personId);if(!p)return"";const cls=signal.tone==="risk"?"orange":index===1?"blue":"neon";let action=`data-action="open-person" data-id="${esc(p.id)}"`;if(signal.type==="meeting")action=`data-action="brief-meeting" data-id="${esc(signal.entityId)}"`;if(signal.type==="commitment")action=`data-action="edit-commitment" data-id="${esc(signal.entityId)}"`;const ic=signal.type==="meeting"?"calendar":signal.type==="commitment"?"check":"spark";return `<button class="signal-card ${cls}" ${action}><small>${esc(signal.title)}</small><strong>${esc(p.name)} — ${esc(signal.body)}</strong><footer><span>${esc(signal.meta)}</span><span class="signal-action">${signal.type==="commitment"?"EDITAR":signal.type==="meeting"?"PREPARAR":"ABRIR"} ${icon(ic,16)}</span></footer></button>`}
@@ -213,7 +289,7 @@ function signalCard(signal,index){const p=personById(store,signal.personId);if(!
 function peopleView(){const q=ui.peopleQuery.trim().toLowerCase();const people=store.people.filter(p=>ui.circleFilter==="Todos"||p.circle===ui.circleFilter).filter(p=>!q||[p.name,p.role,p.company,p.city,p.tags.join(" "),p.relation].join(" ").toLowerCase().includes(q)).sort((a,b)=>a.name.localeCompare(b.name,"es"));return `${pageHead("02","PERSONAS","Conocé. Comprendé. Activá.")}<div class="people-toolbar"><label class="inline-search">${icon("search",17)}<input id="people-search" value="${esc(ui.peopleQuery)}" placeholder="Buscar personas, empresas, tags..." /></label><button class="btn btn-primary" data-action="capture-kind" data-kind="person">${icon("plus")} Nueva persona</button></div><div class="filter-chips">${["Todos","Cercano","Estratégico","Activo","Nuevo"].map(c=>`<button class="filter-chip ${ui.circleFilter===c?"active":""}" data-action="people-filter" data-value="${esc(c)}">${esc(c)}</button>`).join("")}<span class="result-count">${people.length} PERSONAS</span></div>${people.length?`<section class="people-list">${people.map(personRow).join("")}</section>`:emptyState("search","Sin resultados","Probá otro término o agregá una persona.",`<button class="btn btn-primary" data-action="capture-kind" data-kind="person">Agregar persona</button>`)}<button class="import-strip" data-action="import-csv">${icon("upload",24)}<div><strong>IMPORTAR CONTACTOS</strong><span>Desde CSV · todo se procesa y guarda localmente</span></div><div class="import-lines"></div></button>`}
 function personRow(p){const last=lastInteraction(store,p.id),rel=relationshipState(store,p),pending=openCommitmentsFor(store,p.id).length;return `<article class="person-row" data-action="open-person" data-id="${esc(p.id)}" tabindex="0"><div class="person-main">${avatar(p)}<div><strong>${esc(p.name)}</strong><span>${esc(personMeta(p))}</span></div></div><div class="person-cell-secondary"><span>ÚLTIMO CONTACTO</span><strong>${esc(last?formatRelative(last.date):"Sin historial")}</strong></div><div class="person-cell-secondary"><span>PEND.</span><strong>${pending}</strong></div><div>${circlePill(p.circle)}</div><div>${statePill(rel)}</div><div class="row-actions"><button class="icon-btn row-edit" data-action="edit-person" data-id="${esc(p.id)}" aria-label="Editar ${esc(p.name)}" title="Editar persona">${icon("edit",15)}</button><button class="icon-btn row-open" data-action="open-person" data-id="${esc(p.id)}" aria-label="Abrir ${esc(p.name)}" title="Abrir perfil">${icon("arrow",15)}</button></div></article>`}
 
-function networkView(){const people=store.people.filter(p=>ui.networkFilter==="Todos"||p.circle===ui.networkFilter);const circles=["Cercano","Estratégico","Activo","Nuevo"],radii={Cercano:18,"Estratégico":29,Activo:38,Nuevo:46},grouped=Object.fromEntries(circles.map(c=>[c,people.filter(p=>p.circle===c)]));const nodes=circles.flatMap(c=>grouped[c].map((p,i,a)=>{const angle=((Math.PI*2)/Math.max(a.length,1))*i-Math.PI/2+circles.indexOf(c)*.55,r=radii[c];return `<button class="network-node circle-node-${c.toLowerCase().replaceAll("é","e")}" style="left:${50+Math.cos(angle)*r}%;top:${50+Math.sin(angle)*r}%" data-action="open-person" data-id="${esc(p.id)}" aria-label="Abrir ${esc(p.name)}" title="${esc(p.name)} · ${esc(personMeta(p))}"><span class="node-avatar">${esc(initials(p.name))}</span></button>`})).join("");const tags=topTags(4),opps=store.opportunities.filter(o=>o.stage!=="Cerrada").length,strong=store.people.filter(p=>["Cercano","Estratégico"].includes(p.circle)).length,meetings=upcomingMeetings(store),next=meetings[0];return `${pageHead("03","RED","Visualizá el poder de tu red",`<button class="btn btn-ghost" data-action="cycle-network-filter">${icon("filter")} Filtro: ${esc(ui.networkFilter)}</button>`)}<div class="network-layout"><aside class="network-metrics"><div class="net-metric"><strong>${store.people.length}</strong><span>NODOS</span></div><div class="net-metric"><strong>${new Set(store.people.map(p=>p.company).filter(Boolean)).size}</strong><span>COMUNIDADES</span></div><div class="net-metric"><strong>${strong}</strong><span>CONEXIONES<br/>FUERTES</span></div><div class="net-metric"><strong>${opps}</strong><span>OPORTUNIDADES</span></div><button class="net-opportunity" data-action="open-opportunities">VER OPORTUNIDADES ↗</button></aside><section class="card network-card"><div class="network-toolbar"><span>${people.length} personas visibles · tocá un nodo para abrir su relación</span></div><div class="orbit-map"><div class="network-center"><strong>TÚ</strong></div>${nodes}</div></section><aside class="network-aside"><section><span class="eyebrow">COMUNIDAD ACTIVA</span><h3>${esc(tags[0]?.name||"Tu red")}</h3><p class="muted-copy">${store.people.length} personas registradas</p></section><section><span class="eyebrow">CONECTADOS</span><div class="connected-avatars">${store.people.slice(0,5).map(p=>avatar(p,"avatar-xs")).join("")}</div></section><section><span class="eyebrow">TEMAS CLAVE</span><div class="topic-chips">${tags.map(t=>`<span class="topic-chip">${esc(t.name)}</span>`).join("")||`<span class="topic-chip">Sin tags</span>`}</div></section>${next?`<button class="network-event actionable" data-action="brief-meeting" data-id="${esc(next.id)}"><span class="eyebrow">PRÓXIMO EVENTO</span><strong>${esc(next.title)}</strong><span>${esc(formatDateTime(next.start))}</span><small>ABRIR BRIEF →</small></button>`:`<button class="network-event actionable" data-action="capture-kind" data-kind="meeting"><span class="eyebrow">PRÓXIMO EVENTO</span><strong>Sin evento próximo</strong><span>Agendá una reunión</span><small>AGENDAR →</small></button>`}</aside></div>`}
+function networkView(){const people=store.people.filter(p=>ui.networkFilter==="Todos"||p.circle===ui.networkFilter);const circles=["Cercano","Estratégico","Activo","Nuevo"],radii={Cercano:18,"Estratégico":29,Activo:38,Nuevo:46},grouped=Object.fromEntries(circles.map(c=>[c,people.filter(p=>p.circle===c)]));const nodes=circles.flatMap(c=>grouped[c].map((p,i,a)=>{const angle=((Math.PI*2)/Math.max(a.length,1))*i-Math.PI/2+circles.indexOf(c)*.55,r=radii[c];return `<button class="network-node circle-node-${c.toLowerCase().replaceAll("é","e")}" style="left:${50+Math.cos(angle)*r}%;top:${50+Math.sin(angle)*r}%" data-action="open-person" data-id="${esc(p.id)}" aria-label="Abrir ${esc(p.name)}" title="${esc(p.name)} · ${esc(personMeta(p))}"><span class="node-avatar">${esc(initials(p.name))}</span></button>`})).join("");const tags=topTags(4),opps=store.opportunities.filter(o=>o.stage!=="Cerrada").length,strong=store.people.filter(p=>["Cercano","Estratégico"].includes(p.circle)).length,meetings=upcomingMeetings(store),next=meetings[0];return `${pageHead("03","RED","Visualizá el poder de tu red",`<button class="btn btn-ghost" data-action="cycle-network-filter">${icon("filter")} Filtro: ${esc(ui.networkFilter)}</button>`)}<div class="network-layout"><aside class="network-metrics"><div class="net-metric"><strong>${store.people.length}</strong><span>NODOS</span></div><div class="net-metric"><strong>${new Set(store.people.map(p=>p.company).filter(Boolean)).size}</strong><span>ORGANIZACIONES</span></div><div class="net-metric"><strong>${strong}</strong><span>RELACIONES<br/>CLAVE</span></div><div class="net-metric"><strong>${opps}</strong><span>OPORTUNIDADES</span></div><button class="net-opportunity" data-action="open-opportunities">VER OPORTUNIDADES ↗</button></aside><section class="card network-card"><div class="network-toolbar"><span>${people.length} personas visibles · tocá un nodo para abrir su relación</span></div><div class="orbit-map"><div class="network-center"><strong>TÚ</strong></div>${nodes}</div></section><aside class="network-aside"><section><span class="eyebrow">TEMA DOMINANTE</span><h3>${esc(tags[0]?.name||"Sin tema dominante")}</h3><p class="muted-copy">${tags[0]?.count||0} relaciones etiquetadas con este tema</p></section><section><span class="eyebrow">EN TU RED</span><div class="connected-avatars">${store.people.slice(0,5).map(p=>avatar(p,"avatar-xs")).join("")}</div></section><section><span class="eyebrow">TEMAS CLAVE</span><div class="topic-chips">${tags.map(t=>`<span class="topic-chip">${esc(t.name)}</span>`).join("")||`<span class="topic-chip">Sin tags</span>`}</div></section>${next?`<button class="network-event actionable" data-action="brief-meeting" data-id="${esc(next.id)}"><span class="eyebrow">PRÓXIMO EVENTO</span><strong>${esc(next.title)}</strong><span>${esc(formatDateTime(next.start))}</span><small>ABRIR BRIEF →</small></button>`:`<button class="network-event actionable" data-action="capture-kind" data-kind="meeting"><span class="eyebrow">PRÓXIMO EVENTO</span><strong>Sin evento próximo</strong><span>Agendá una reunión</span><small>AGENDAR →</small></button>`}</aside></div>`}
 
 function agendaDate(value=ui.agendaAnchor){const d=new Date(`${value}T12:00:00`);return Number.isNaN(d.getTime())?new Date():d}
 function dateKey(date){const d=new Date(date.getTime()-date.getTimezoneOffset()*60000);return d.toISOString().slice(0,10)}
@@ -227,12 +303,12 @@ function agendaRangeLabel(){const d=agendaDate();if(ui.agendaMode==="day")return
 function agendaView(){const meetings=upcomingMeetings(store),next=meetings[0],person=next?personById(store,next.personId):null,commitments=store.commitments.filter(c=>c.status!=="done").sort((a,b)=>(a.dueDate||"9999").localeCompare(b.dueDate||"9999")),today=agendaDate(),content=ui.agendaMode==="day"?calendarDayView():ui.agendaMode==="month"?calendarMonthView():calendarWeekView();return `${pageHead("04","AGENDA","Tu tiempo, tu ventaja competitiva",`<button class="btn btn-primary" data-action="capture-kind" data-kind="meeting">${icon("plus")} Nuevo evento</button>`)}<div class="agenda-shell"><aside class="agenda-left"><div class="date-tile"><span>${new Intl.DateTimeFormat("es-AR",{month:"long",year:"numeric"}).format(today).toUpperCase()}</span><strong>${today.getDate()}</strong><b>${new Intl.DateTimeFormat("es-AR",{weekday:"long"}).format(today)}</b></div><div class="next-meeting-card"><span class="eyebrow">PRÓXIMA REUNIÓN</span>${next?`<div class="time">${new Intl.DateTimeFormat("es-AR",{hour:"2-digit",minute:"2-digit"}).format(new Date(next.start))}</div><strong>${esc(person?.name||next.title)}</strong><span>${esc(next.title)}</span><div class="split-actions"><button class="btn" data-action="brief-meeting" data-id="${esc(next.id)}">PREPARAR ${icon("arrow",13)}</button><button class="icon-btn" data-action="edit-meeting" data-id="${esc(next.id)}" title="Editar">${icon("edit",14)}</button></div>`:`<strong class="empty-title">Agenda libre</strong><button class="btn" data-action="capture-kind" data-kind="meeting">AGENDAR ${icon("plus",13)}</button>`}</div><div class="agenda-pending"><div class="section-head"><span class="eyebrow">PENDIENTES</span><button class="text-btn" data-action="capture-kind" data-kind="commitment">+ Nuevo</button></div>${commitments.slice(0,3).map(c=>{const p=personById(store,c.personId);return `<button class="pending-mini" data-action="edit-commitment" data-id="${esc(c.id)}"><strong>${esc(c.title)}</strong><span>${esc(p?.name||"")}${c.dueDate?` · ${esc(formatDate(c.dueDate))}`:""}</span></button>`}).join("")||`<p class="muted-copy">Sin pendientes.</p>`}</div></aside><section class="calendar-card"><div class="calendar-toolbar"><div class="calendar-nav"><button class="icon-btn" data-action="agenda-nav" data-value="-1" aria-label="Anterior">←</button><button class="text-btn calendar-range" data-action="agenda-today">${esc(agendaRangeLabel())}</button><button class="icon-btn" data-action="agenda-nav" data-value="1" aria-label="Siguiente">→</button></div><div class="view-switch">${[["day","DÍA"],["week","SEMANA"],["month","MES"]].map(([m,l])=>`<button class="${ui.agendaMode===m?"active":""}" data-action="agenda-mode" data-value="${m}">${l}</button>`).join("")}</div></div>${content}</section><aside class="agenda-right"><section class="agenda-prepare"><span class="eyebrow">PREPÁRATE</span>${person?`<div class="profile-line">${avatar(person)}<div><strong>${esc(person.name)}</strong><span>${esc(personMeta(person))}</span></div></div><span class="eyebrow">TEMAS SUGERIDOS</span><ul class="prepare-list"><li>${esc(person.tags?.[0]||"Contexto actual")}</li><li>${esc(openCommitmentsFor(store,person.id)[0]?.title||"Próximo paso")}</li><li>${esc(opportunitiesFor(store,person.id)[0]?.title||"Actualizar relación")}</li></ul><div class="prepare-docs"><span>ÚLTIMO CONTACTO</span><span>${esc(lastInteraction(store,person.id)?formatRelative(lastInteraction(store,person.id).date):"Sin historial")}</span></div><button class="btn" data-action="open-person" data-id="${esc(person.id)}">VER PERFIL ${icon("arrow",13)}</button>`:`<p class="muted-copy">Cuando tengas una reunión próxima, ORBITA concentra acá el contexto de esa persona.</p>`}</section><section class="protected-time"><span class="eyebrow">CONTEXTO DE AGENDA</span><strong>${meetings.length}</strong><span class="muted-copy">reuniones próximas</span><div class="bar-chart">${[9,15,12,25,32].map(h=>`<i style="height:${h}px"></i>`).join("")}</div></section></aside></div>`}
 
 function activityRows(limit=5){return [...store.interactions].sort((a,b)=>new Date(b.date)-new Date(a.date)).slice(0,limit).map(i=>{const p=personById(store,i.personId);return `<article class="recent-row"><button class="recent-main" data-action="edit-interaction" data-id="${esc(i.id)}"><span class="soft-icon">${icon("note",13)}</span><span><strong>${esc(i.title)}</strong><span>${esc(p?.name||"")} · ${esc(formatRelative(i.date))}</span></span><span class="activity-type">${esc(i.type)}</span></button><button class="icon-btn" data-action="open-person" data-id="${esc(i.personId)}" aria-label="Abrir persona" title="Abrir relación">${icon("arrow",14)}</button></article>`}).join("")}
-function dataSummary(){const counts=Object.fromEntries(["Cercano","Estratégico","Activo","Nuevo"].map(c=>[c,store.people.filter(p=>p.circle===c).length])),total=Math.max(store.people.length,1),recent=store.people.filter(p=>Date.now()-new Date(p.createdAt)<30*864e5).length;return `<div class="metric-grid"><div class="metric-card blue"><small>RELACIONES ACTIVAS</small><strong>${store.people.length}</strong><span>▲ red registrada</span><div class="mini-line"></div></div><div class="metric-card paper"><small>NUEVAS CONEXIONES ESTE MES</small><strong>${recent}</strong><span>▲ crecimiento orgánico</span><div class="mini-line"></div></div><div class="metric-card acid"><small>INTERACCIONES ESTA SEMANA</small><strong>${interactionsThisWeek()}</strong><span>▲ actividad registrada</span><div class="mini-line"></div></div><div class="metric-card"><small>TIEMPO AHORRADO ESTE MES</small><strong>${Math.max(.4,store.interactions.length*.38).toFixed(1)} h</strong><span>contexto accesible</span><div class="mini-line"></div></div></div><div class="data-bottom"><section class="data-panel"><span class="eyebrow">ACTIVIDAD RECIENTE</span>${activityRows(5)||`<p class="muted-copy">Sin actividad.</p>`}</section><section class="data-panel"><span class="eyebrow">DISTRIBUCIÓN DE TU RED</span><div class="dist-wrap"><div class="donut-holder"><div class="donut"></div><div class="donut-center"><strong>${store.people.length}</strong><span>NODOS</span></div></div><div class="dist-legend">${[["#2747ff","Estratégicas",counts.Estratégico],["#dcff00","Cercanas",counts.Cercano],["#62b36d","Activas",counts.Activo],["#6d685f","Nuevas",counts.Nuevo]].map(([c,n,v])=>`<div><i style="background:${c}"></i><span>${n}</span><strong>${Math.round(v/total*100)}%</strong></div>`).join("")}</div></div></section><section class="data-panel"><span class="eyebrow">INSIGHTS CLAVE</span><div class="insight-list"><div class="insight">${icon("link",15)}<div><strong>${store.people.filter(p=>relationshipState(store,p).tone==="good").length} relaciones están al día</strong><span>Seguí registrando contexto útil.</span></div></div><div class="insight">${icon("clock",15)}<div><strong>${computeSignals(store).length} señales requieren atención</strong><span>Prioridad calculada localmente.</span></div></div><div class="insight">${icon("people",15)}<div><strong>${topTags(1)[0]?.name||"Sin tema dominante"}</strong><span>Es el tema más repetido en tu red.</span></div></div></div></section></div>`}
+function dataSummary(){const counts=Object.fromEntries(["Cercano","Estratégico","Activo","Nuevo"].map(c=>[c,store.people.filter(p=>p.circle===c).length])),total=Math.max(store.people.length,1),recent=store.people.filter(p=>Date.now()-new Date(p.createdAt)<30*864e5).length,openCommitments=store.commitments.filter(c=>c.status!=="done").length;return `<div class="metric-grid"><div class="metric-card blue"><small>PERSONAS EN TU RED</small><strong>${store.people.length}</strong><span>contexto registrado</span></div><div class="metric-card paper"><small>NUEVAS ESTE MES</small><strong>${recent}</strong><span>altas registradas</span></div><div class="metric-card acid"><small>INTERACCIONES ESTA SEMANA</small><strong>${interactionsThisWeek()}</strong><span>actividad registrada</span></div><div class="metric-card"><small>COMPROMISOS ABIERTOS</small><strong>${openCommitments}</strong><span>pendientes reales</span></div></div><div class="data-bottom"><section class="data-panel"><span class="eyebrow">ACTIVIDAD RECIENTE</span>${activityRows(5)||`<p class="muted-copy">Sin actividad.</p>`}</section><section class="data-panel"><span class="eyebrow">DISTRIBUCIÓN DE TU RED</span><div class="dist-wrap"><div class="donut-holder"><div class="donut" style="${donutBackground(counts)}"></div><div class="donut-center"><strong>${store.people.length}</strong><span>NODOS</span></div></div><div class="dist-legend">${[["#2747ff","Estratégicas",counts.Estratégico],["#dcff00","Cercanas",counts.Cercano],["#62b36d","Activas",counts.Activo],["#6d685f","Nuevas",counts.Nuevo]].map(([c,n,v])=>`<div><i style="background:${c}"></i><span>${n}</span><strong>${Math.round(v/total*100)}%</strong></div>`).join("")}</div></div></section><section class="data-panel"><span class="eyebrow">INSIGHTS CLAVE</span><div class="insight-list"><div class="insight">${icon("link",15)}<div><strong>${store.people.filter(p=>relationshipState(store,p).tone==="good").length} relaciones están al día</strong><span>Según la cadencia que definiste.</span></div></div><div class="insight">${icon("clock",15)}<div><strong>${computeSignals(store).length} señales requieren atención</strong><span>Calculadas desde fechas y pendientes reales.</span></div></div><div class="insight">${icon("people",15)}<div><strong>${topTags(1)[0]?.name||"Sin tema dominante"}</strong><span>Es el tag más repetido en tu red.</span></div></div></div></section></div>`}
 function dataRelations(){return `<section class="data-panel"><div class="section-head"><div><span class="eyebrow">RELACIONES</span><h2>Estado de tu red</h2></div><button class="btn btn-small" data-route="people">Abrir personas</button></div><div class="people-list" style="margin-top:10px">${store.people.map(personRow).join("")||`<p class="muted-copy" style="padding:12px">Sin personas.</p>`}</div></section>`}
-function dataConnections(){const tags=topTags(8),opps=store.opportunities.filter(o=>o.stage!=="Cerrada").sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));return `<div class="data-bottom two-col"><section class="data-panel"><span class="eyebrow">CONEXIONES</span><h2>Mapa por intención</h2><p class="muted-copy">La red se organiza por círculos definidos por vos; ORBITA no puntúa el valor humano.</p><div class="dist-wrap"><div class="donut-holder"><div class="donut"></div><div class="donut-center"><strong>${store.people.length}</strong><span>NODOS</span></div></div><div class="dist-legend">${["Cercano","Estratégico","Activo","Nuevo"].map((c,i)=>`<div><i style="background:${["#dcff00","#2747ff","#62b36d","#6d685f"][i]}"></i><span>${c}</span><strong>${store.people.filter(p=>p.circle===c).length}</strong></div>`).join("")}</div></div><button class="btn btn-small" data-route="network">Abrir mapa de red</button></section><section class="data-panel"><div class="section-head"><div><span class="eyebrow">OPORTUNIDADES</span><h2>Posibilidades abiertas</h2></div><button class="text-btn" data-action="capture-kind" data-kind="opportunity">+ Nueva</button></div><div class="opportunity-list compact">${opps.map(o=>{const p=personById(store,o.personId);return `<button data-action="edit-opportunity" data-id="${esc(o.id)}"><div><strong>${esc(o.title)}</strong><span>${esc(p?.name||"")} · ${esc(o.notes||"Sin notas")}</span></div><span class="stage-pill">${esc(o.stage)}</span></button>`}).join("")||`<p class="muted-copy">Todavía no registraste oportunidades.</p>`}</div><div class="topics-block"><span class="eyebrow">TEMAS DE LA RED</span><div class="topic-chips">${tags.map(t=>`<span class="topic-chip">${esc(t.name)} · ${t.count}</span>`).join("")||`<span class="muted-copy">Todavía no hay tags.</span>`}</div></div></section></div>`}
+function dataConnections(){const tags=topTags(8),opps=store.opportunities.filter(o=>o.stage!=="Cerrada").sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt)),counts=Object.fromEntries(["Cercano","Estratégico","Activo","Nuevo"].map(c=>[c,store.people.filter(p=>p.circle===c).length]));return `<div class="data-bottom two-col"><section class="data-panel"><span class="eyebrow">CONEXIONES</span><h2>Mapa por intención</h2><p class="muted-copy">La red se organiza por círculos definidos por vos; ORBITA no puntúa el valor humano.</p><div class="dist-wrap"><div class="donut-holder"><div class="donut" style="${donutBackground(counts)}"></div><div class="donut-center"><strong>${store.people.length}</strong><span>NODOS</span></div></div><div class="dist-legend">${["Cercano","Estratégico","Activo","Nuevo"].map((c,i)=>`<div><i style="background:${["#dcff00","#2747ff","#62b36d","#6d685f"][i]}"></i><span>${c}</span><strong>${store.people.filter(p=>p.circle===c).length}</strong></div>`).join("")}</div></div><button class="btn btn-small" data-route="network">Abrir mapa de red</button></section><section class="data-panel"><div class="section-head"><div><span class="eyebrow">OPORTUNIDADES</span><h2>Posibilidades abiertas</h2></div><button class="text-btn" data-action="capture-kind" data-kind="opportunity">+ Nueva</button></div><div class="opportunity-list compact">${opps.map(o=>{const p=personById(store,o.personId);return `<button data-action="edit-opportunity" data-id="${esc(o.id)}"><div><strong>${esc(o.title)}</strong><span>${esc(p?.name||"")} · ${esc(o.notes||"Sin notas")}</span></div><span class="stage-pill">${esc(o.stage)}</span></button>`}).join("")||`<p class="muted-copy">Todavía no registraste oportunidades.</p>`}</div><div class="topics-block"><span class="eyebrow">TEMAS DE LA RED</span><div class="topic-chips">${tags.map(t=>`<span class="topic-chip">${esc(t.name)} · ${t.count}</span>`).join("")||`<span class="muted-copy">Todavía no hay tags.</span>`}</div></div></section></div>`}
 function dataActivity(){return `<section class="data-panel"><div class="section-head"><div><span class="eyebrow">ACTIVIDAD</span><h2>Historial manual</h2></div><button class="btn btn-small" data-action="capture-kind" data-kind="interaction">Registrar</button></div><div style="margin-top:10px">${activityRows(20)||`<p class="muted-copy">Sin actividad registrada.</p>`}</div></section>`}
 function dataFiles(){return `<div class="data-bottom" style="grid-template-columns:1fr 1fr"><section class="data-panel"><span class="eyebrow">EXPORTAR</span><h2>Descargar información</h2><div class="export-list"><button data-action="export-json"><span class="export-icon">${icon("download")}</span><div><strong>Backup completo</strong><span>JSON reimportable</span></div>${icon("arrow",14)}</button><button data-action="export-csv"><span class="export-icon">${icon("download")}</span><div><strong>Personas</strong><span>CSV para Excel / Sheets</span></div>${icon("arrow",14)}</button><button data-action="export-report"><span class="export-icon">${icon("download")}</span><div><strong>Informe de red</strong><span>Markdown de lectura humana</span></div>${icon("arrow",14)}</button></div></section><section class="data-panel"><span class="eyebrow">IMPORTAR</span><h2>Traer información</h2><div class="export-list"><button data-action="import-json"><span class="export-icon">${icon("upload")}</span><div><strong>Backup ORBITA</strong><span>Reemplaza el estado actual tras confirmar</span></div>${icon("arrow",14)}</button><button data-action="import-csv"><span class="export-icon">${icon("upload")}</span><div><strong>Contactos CSV</strong><span>Agrega personas a tu red</span></div>${icon("arrow",14)}</button></div></section></div>`}
-function dataSettings(){const bytes=new Blob([JSON.stringify(store)]).size;return `<div class="data-bottom" style="grid-template-columns:1fr 1fr"><section class="data-panel"><div class="section-head"><div><span class="eyebrow">PERFIL</span><h2>Tu espacio</h2></div><button class="text-btn" data-action="edit-profile">Editar</button></div><dl class="profile-dl"><div><dt>Nombre</dt><dd>${esc(store.profile.name)}</dd></div><div><dt>Rol</dt><dd>${esc(store.profile.role)}</dd></div><div><dt>Foco</dt><dd>${esc(store.profile.focus)}</dd></div><div><dt>Almacenamiento</dt><dd>${(bytes/1024).toFixed(1)} KB local</dd></div></dl></section><section class="danger-card"><span class="eyebrow">MANTENIMIENTO</span><h2>Reiniciar datos</h2><p class="muted-copy">Estas acciones reemplazan el estado guardado.</p><div class="danger-actions"><button class="btn btn-ghost" data-action="reset-demo">${icon("refresh")} Restaurar demo</button><button class="btn btn-danger" data-action="erase-all">${icon("trash")} Empezar vacío</button></div></section></div>`}
+function dataSettings(){const audit=auditStore(store),bytes=audit.sizeBytes,email=authSession?.user?.email||"—",cloud=authSession?.mode==="cloud";return `<div class="settings-stack"><div class="data-bottom" style="grid-template-columns:1fr 1fr"><section class="data-panel"><div class="section-head"><div><span class="eyebrow">PERFIL</span><h2>Tu espacio</h2></div><button class="text-btn" data-action="edit-profile">Editar</button></div><dl class="profile-dl"><div><dt>Nombre</dt><dd>${esc(store.profile.name)}</dd></div><div><dt>Rol</dt><dd>${esc(store.profile.role)}</dd></div><div><dt>Foco</dt><dd>${esc(store.profile.focus)}</dd></div><div><dt>Almacenamiento</dt><dd>${(bytes/1024).toFixed(1)} KB</dd></div></dl></section><section class="data-panel account-panel"><div class="section-head"><div><span class="eyebrow">CUENTA Y SEGURIDAD</span><h2>${cloud?"Cuenta cloud":"Modo local"}</h2></div><span class="account-state ${cloud?"cloud":"local"}">${cloud?icon("cloud",14):icon("database",14)} ${cloud?"SYNC ACTIVO":"SOLO NAVEGADOR"}</span></div><dl class="profile-dl"><div><dt>Email</dt><dd>${esc(email)}</dd></div><div><dt>Sesión</dt><dd>${cloud?"Supabase Auth":"Desarrollo local"}</dd></div><div><dt>Estado</dt><dd>${esc(syncStatus)}</dd></div></dl><div class="account-actions">${cloud?`<button class="btn btn-primary" data-action="sync-now">${icon("cloud")} Sincronizar ahora</button>`:""}<button class="btn btn-ghost" data-action="start-onboarding">Repetir onboarding</button><button class="btn btn-ghost" data-action="sign-out">${icon("logout")} Salir</button></div></section></div><div class="data-bottom" style="grid-template-columns:1fr 1fr"><section class="data-panel audit-preview"><div class="section-head"><div><span class="eyebrow">SALUD DEL WORKSPACE</span><h2>${audit.ok?"Todo consistente":"Requiere atención"}</h2></div><span class="audit-badge ${audit.ok?"good":"risk"}">${audit.errors} ERR · ${audit.warnings} AVISOS</span></div><p class="muted-copy">Revisa referencias huérfanas, IDs, fechas y tamaño del workspace.</p><button class="btn btn-ghost" data-action="open-audit">${icon("shield")} Ejecutar auditoría</button></section><section class="danger-card"><span class="eyebrow">MANTENIMIENTO</span><h2>Reiniciar datos</h2><p class="muted-copy">Hacé un backup antes. Estas acciones reemplazan el estado guardado y, si usás cloud, se sincronizan.</p><div class="danger-actions"><button class="btn btn-ghost" data-action="reset-demo">${icon("refresh")} Restaurar demo</button><button class="btn btn-danger" data-action="erase-all">${icon("trash")} Empezar vacío</button></div></section></div></div>`}
 function dataView(){const tab=ui.dataTab,content=tab==="summary"?dataSummary():tab==="relations"?dataRelations():tab==="connections"?dataConnections():tab==="activity"?dataActivity():tab==="files"?dataFiles():dataSettings();return `${pageHead("05","DATOS","Información que impulsa decisiones",`<button class="btn btn-primary" data-action="export-report">${icon("download")} Exportar informe</button>`)}<div class="data-layout"><aside class="data-nav">${[["summary","database","Resumen"],["relations","people","Relaciones"],["connections","network","Conexiones"],["activity","note","Actividad"],["files","archive","Archivos"],["settings","refresh","Configuración"]].map(([id,ic,label])=>`<button class="${tab===id?"active":""}" data-action="data-tab" data-value="${id}">${icon(ic,14)} ${label}</button>`).join("")}</aside><section class="data-content">${content}</section></div>`}
 
 function openPersonDrawer(personId) {
@@ -354,7 +430,7 @@ function openEntityForm(kind, id = "", presetPersonId = "") {
         ${field("Teléfono", "phone", p?.phone)}
         ${field("LinkedIn / URL", "linkedin", p?.linkedin, { type: "url" })}
         ${selectField("Círculo", "circle", ["Cercano", "Estratégico", "Activo", "Nuevo"], p?.circle || "Activo")}
-        ${field("Cadencia deseada (días)", "cadenceDays", p?.cadenceDays || 30, { type: "number", min: 1, max: 365, hint: "Cuánto tiempo querés dejar pasar antes de retomar." })}
+        ${field("Cadencia deseada (días)", "cadenceDays", p?.cadenceDays || store.profile.defaultCadenceDays || 30, { type: "number", min: 1, max: 365, hint: "Cuánto tiempo querés dejar pasar antes de retomar." })}
         ${field("Próximo follow-up", "nextFollowUp", p?.nextFollowUp || "", { type: "date" })}
         ${field("Tags", "tags", p?.tags?.join(", ") || "", { wide: true, placeholder: "IA, fintech, comunidad…" })}
         ${textareaField("Contexto relacional", "relation", p?.relation || "", "¿Quién es para vos? ¿Qué une esta relación? ¿Qué conviene recordar?")}
@@ -397,10 +473,12 @@ function openEntityForm(kind, id = "", presetPersonId = "") {
       ${textareaField("Objetivo / nota", "notes", entity?.notes || "", "Qué querés conversar o recordar antes de entrar.")}
     </div>`, id);
   } else if (kind === "profile") {
-    html = formShell(kind, "Tu espacio", "Estos datos solo personalizan la experiencia local.", `<div class="form-grid">
+    html = formShell(kind, "Tu espacio", "Identidad, foco y preferencias relacionales. Todo se puede cambiar.", `<div class="form-grid">
       ${field("Nombre del espacio", "name", store.profile.name, { required: true })}
       ${field("Rol", "role", store.profile.role)}
       ${field("Foco", "focus", store.profile.focus, { wide: true })}
+      ${field("Cadencia base (días)", "defaultCadenceDays", store.profile.defaultCadenceDays || 30, { type: "number", min: 1, max: 365 })}
+      ${field("Objetivos", "goals", (store.profile.goals || []).join(", "), { wide: true, hint: "Ej: followups, meetings, network, opportunities" })}
     </div>`, "profile");
   }
   modalContent.innerHTML = html;
@@ -429,7 +507,14 @@ function submitEntityForm(form) {
     const payload = { id: id || makeId("m"), personId: data.personId, title: data.title.trim(), start: new Date(data.start).toISOString(), durationMin: Number(data.durationMin || 30), notes: data.notes.trim(), status: data.status };
     if (id) store.meetings = store.meetings.map(x => x.id === id ? payload : x); else store.meetings.push(payload);
   } else if (kind === "profile") {
-    store.profile = { name: data.name.trim(), role: data.role.trim(), focus: data.focus.trim() };
+    store.profile = {
+      ...store.profile,
+      name: data.name.trim(),
+      role: data.role.trim(),
+      focus: data.focus.trim(),
+      defaultCadenceDays: Math.max(1, Math.min(365, Number(data.defaultCadenceDays || 30))),
+      goals: String(data.goals || "").split(",").map(x => x.trim()).filter(Boolean).slice(0, 8)
+    };
   }
   closeModal();
   saveStore(id ? "Cambios guardados" : "Registro creado");
@@ -540,13 +625,170 @@ function closeMobileNav() {
   mobileScrim.classList.remove("open");
 }
 
-function handleAction(target) {
+function showAuth(view = "login", message = "") {
+  authShell.classList.add("open");
+  authShell.setAttribute("aria-hidden", "false");
+  onboardingShell.classList.remove("open");
+  appRoot.classList.add("app-locked");
+  const configured = cloudIsConfigured();
+  const titles = { login: ["VOLVÉ A TU RED", "Ingresar a ORBITA"], signup: ["NUEVO ESPACIO", "Crear cuenta"], recover: ["RECUPERAR ACCESO", "Restablecer contraseña"], password: ["NUEVA CONTRASEÑA", "Protegé tu cuenta"] };
+  const [eyebrow, title] = titles[view] || titles.login;
+  let form = "";
+  if (!configured) {
+    form = `<div class="auth-notice"><strong>AUTH CLOUD NO CONFIGURADO</strong><p>La interfaz está lista para Supabase Auth, pero esta build no recibió <code>ORBITA_SUPABASE_URL</code> y <code>ORBITA_SUPABASE_PUBLISHABLE_KEY</code>. Podés entrar en modo local para probar todo el producto.</p></div><button class="auth-primary" data-action="auth-local">ENTRAR EN MODO LOCAL →</button><p class="auth-footnote">Modo local = datos solamente en este navegador. No es autenticación multiusuario.</p>`;
+  } else if (view === "signup") {
+    form = `<form id="auth-signup-form" class="auth-form"><label><span>NOMBRE</span><input name="name" autocomplete="name" placeholder="Iván" /></label><label><span>EMAIL</span><input name="email" type="email" autocomplete="email" required placeholder="vos@empresa.com" /></label><label><span>CONTRASEÑA</span><input name="password" type="password" autocomplete="new-password" minlength="8" required placeholder="Mínimo 8 caracteres" /></label><button class="auth-primary" type="submit">CREAR CUENTA →</button></form><button class="auth-link" data-action="auth-view" data-value="login">Ya tengo cuenta</button>`;
+  } else if (view === "recover") {
+    form = `<form id="auth-recover-form" class="auth-form"><label><span>EMAIL</span><input name="email" type="email" autocomplete="email" required placeholder="vos@empresa.com" /></label><button class="auth-primary" type="submit">ENVIAR ENLACE →</button></form><button class="auth-link" data-action="auth-view" data-value="login">Volver al login</button>`;
+  } else if (view === "password") {
+    form = `<form id="auth-password-form" class="auth-form"><label><span>NUEVA CONTRASEÑA</span><input name="password" type="password" autocomplete="new-password" minlength="8" required placeholder="Mínimo 8 caracteres" /></label><label><span>REPETIR CONTRASEÑA</span><input name="confirm" type="password" autocomplete="new-password" minlength="8" required /></label><button class="auth-primary" type="submit">ACTUALIZAR CONTRASEÑA →</button></form>`;
+  } else {
+    form = `<form id="auth-login-form" class="auth-form"><label><span>EMAIL</span><input name="email" type="email" autocomplete="email" required placeholder="vos@empresa.com" /></label><label><span>CONTRASEÑA</span><input name="password" type="password" autocomplete="current-password" required /></label><button class="auth-primary" type="submit">INGRESAR →</button></form><div class="auth-links"><button class="auth-link" data-action="auth-view" data-value="recover">Olvidé mi contraseña</button><button class="auth-link" data-action="auth-view" data-value="signup">Crear cuenta</button></div>`;
+  }
+  authContent.innerHTML = `<section class="auth-brand"><img src="/assets/orbita-mark.svg" alt=""/><strong>ORBITA</strong><span>INTELIGENCIA RELACIONAL</span><p>Tu red no es una lista de contactos.<br/>Es contexto, historia y próximos movimientos.</p></section><section class="auth-card"><div class="auth-card-head"><span>${eyebrow}</span><h1>${title}</h1><p>${configured ? "Acceso privado a tu espacio relacional." : "La experiencia completa sigue disponible para desarrollo local."}</p></div>${message ? `<div class="auth-message">${esc(message)}</div>` : ""}${form}<div class="auth-security">${icon("shield",16)} <span>ORBITA nunca necesita una secret/service key en el navegador.</span></div></section>`;
+  hydrateIcons(authContent);
+  setTimeout(() => authContent.querySelector("input")?.focus(), 30);
+}
+
+function hideAuth() {
+  authShell.classList.remove("open");
+  authShell.setAttribute("aria-hidden", "true");
+  appRoot.classList.remove("app-locked");
+}
+
+function showOnboarding(step = ui.onboardingStep) {
+  ui.onboardingStep = Math.max(0, Math.min(3, step));
+  onboardingShell.classList.add("open");
+  onboardingShell.setAttribute("aria-hidden", "false");
+  const hasCurrent = store.people.length > 0;
+  const hasLegacy = Boolean(legacyStore());
+  const progress = [0,1,2,3].map(i => `<i class="${i <= ui.onboardingStep ? "active" : ""}"></i>`).join("");
+  let body = "";
+  if (ui.onboardingStep === 0) {
+    body = `<div class="onboard-hero"><span class="eyebrow">BIENVENIDO A ORBITA</span><h1>Construí memoria alrededor de tus relaciones.</h1><p>En menos de dos minutos dejamos listo tu espacio. Podés cambiar todo después.</p><div class="onboard-principles"><div><strong>01</strong><span>Personas con contexto</span></div><div><strong>02</strong><span>Próximos movimientos claros</span></div><div><strong>03</strong><span>Tu información bajo control</span></div></div><button class="auth-primary" data-action="onboarding-next">CONFIGURAR MI ESPACIO →</button></div>`;
+  } else if (ui.onboardingStep === 1) {
+    body = `<form id="onboarding-profile-form" class="onboard-form"><span class="eyebrow">01 · IDENTIDAD</span><h2>¿Cómo querés usar ORBITA?</h2><p>Esto personaliza el lenguaje del producto.</p><div class="form-grid"><label class="form-field"><span>NOMBRE DEL ESPACIO</span><input name="name" required value="${esc(store.profile.name === "Mi espacio" ? "" : store.profile.name)}" placeholder="Iván / KadmonTech"/></label><label class="form-field"><span>ROL</span><input name="role" value="${esc(store.profile.role)}" placeholder="Founder"/></label><label class="form-field wide"><span>FOCO PRINCIPAL</span><input name="focus" value="${esc(store.profile.focus)}" placeholder="Networking, fundraising, alianzas…"/></label></div><div class="onboard-actions"><button type="button" class="btn btn-ghost" data-action="onboarding-back">Atrás</button><button class="btn btn-primary" type="submit">Continuar →</button></div></form>`;
+  } else if (ui.onboardingStep === 2) {
+    const goals = new Set(store.profile.goals || []);
+    const options = [["followups","No perder seguimientos"],["meetings","Llegar mejor preparado a reuniones"],["network","Entender mejor mi red"],["opportunities","Detectar oportunidades"],["memory","Recordar contexto importante"],["introductions","Conectar personas con intención"]];
+    body = `<form id="onboarding-goals-form" class="onboard-form"><span class="eyebrow">02 · OBJETIVOS</span><h2>¿Qué querés que ORBITA cuide?</h2><p>Elegí lo que más importa hoy. No estamos fijando tu futuro.</p><div class="goal-grid">${options.map(([id,label])=>`<label class="goal-option"><input type="checkbox" name="goals" value="${id}" ${goals.has(id)?"checked":""}/><span>${icon("check",16)}</span><strong>${label}</strong></label>`).join("")}</div><label class="form-field cadence-field"><span>CADENCIA BASE SUGERIDA</span><select name="defaultCadenceDays"><option value="14" ${store.profile.defaultCadenceDays===14?"selected":""}>14 días</option><option value="30" ${store.profile.defaultCadenceDays===30?"selected":""}>30 días</option><option value="45" ${store.profile.defaultCadenceDays===45?"selected":""}>45 días</option><option value="60" ${store.profile.defaultCadenceDays===60?"selected":""}>60 días</option></select></label><div class="onboard-actions"><button type="button" class="btn btn-ghost" data-action="onboarding-back">Atrás</button><button class="btn btn-primary" type="submit">Continuar →</button></div></form>`;
+  } else {
+    body = `<div class="onboard-form"><span class="eyebrow">03 · PUNTO DE PARTIDA</span><h2>Elegí cómo empezar.</h2><p>ORBITA es manual-first por ahora. La entrada automática llegará después de entender qué información realmente vale.</p><div class="start-options">${hasCurrent?`<button data-action="onboarding-finish" data-value="keep"><span>${icon("database",21)}</span><div><strong>CONSERVAR MIS DATOS</strong><p>Seguir con las ${store.people.length} personas que ya están en este espacio.</p></div>${icon("arrow",16)}</button>`:""}${hasLegacy?`<button data-action="onboarding-finish" data-value="legacy"><span>${icon("upload",21)}</span><div><strong>RECUPERAR VERSIÓN ANTERIOR</strong><p>Encontramos datos locales de ORBITA V0.4 en este navegador.</p></div>${icon("arrow",16)}</button>`:""}<button data-action="onboarding-finish" data-value="demo"><span>${icon("spark",21)}</span><div><strong>EXPLORAR CON DEMO</strong><p>16 relaciones ficticias para entender el producto completo.</p></div>${icon("arrow",16)}</button><button data-action="onboarding-finish" data-value="empty"><span>${icon("plus",21)}</span><div><strong>EMPEZAR DESDE CERO</strong><p>Un espacio limpio. Tu primera acción será agregar una persona.</p></div>${icon("arrow",16)}</button></div><div class="onboard-actions"><button class="btn btn-ghost" data-action="onboarding-back">Atrás</button></div></div>`;
+  }
+  onboardingContent.innerHTML = `<section class="onboard-shell"><header><div class="onboard-brand"><img src="/assets/orbita-mark.svg" alt=""/><strong>ORBITA</strong></div><div class="onboard-progress">${progress}</div><button class="onboard-skip" data-action="onboarding-finish" data-value="keep">Saltar</button></header>${body}</section>`;
+  hydrateIcons(onboardingContent);
+}
+
+function hideOnboarding() {
+  onboardingShell.classList.remove("open");
+  onboardingShell.setAttribute("aria-hidden", "true");
+}
+
+function finishOnboarding(mode = "keep") {
+  const profile = { ...store.profile };
+  if (mode === "demo") store = normalizeStore(deepClone(seedStore));
+  else if (mode === "legacy") store = legacyStore() || store;
+  else if (mode === "empty") store = normalizeStore({ profile, people: [], interactions: [], commitments: [], opportunities: [], meetings: [] });
+  store.profile = { ...store.profile, ...profile, onboardingComplete: true };
+  hideOnboarding();
+  saveStore("Tu espacio está listo");
+  if (!store.people.length) {
+    go("people");
+    setTimeout(() => openEntityForm("person"), 180);
+  }
+}
+
+function openHelp(topic = currentRoute()) {
+  const guides = {
+    today: ["HOY", "Tu centro de mando", "Acá aparecen reuniones próximas, compromisos y relaciones que necesitan atención. No es un feed: debería ayudarte a decidir qué hacer."],
+    people: ["PERSONAS", "Tu memoria relacional", "Abrí cualquier persona para editar contexto, registrar interacciones, compromisos, reuniones y oportunidades."],
+    network: ["RED", "Una vista, no un ranking", "Los círculos los definís vos. ORBITA no asigna valor humano automáticamente ni convierte vínculos en puntajes."],
+    agenda: ["AGENDA", "Preparación antes que calendario", "Usá Día, Semana o Mes. Cada reunión puede abrir un brief construido solamente con la información que registraste."],
+    data: ["DATOS", "Control y portabilidad", "Exportá JSON/CSV/Markdown, auditá el estado, revisá la cuenta y controlá dónde se guarda tu información."]
+  };
+  const [label,title,body] = guides[topic] || guides.today;
+  drawerContent.innerHTML = `<div class="drawer-head"><button class="icon-btn drawer-close" data-action="close-drawer">${icon("close")}</button><div><span class="eyebrow">AYUDA · ${label}</span><h2>${title}</h2><p>Guía rápida de ORBITA.</p></div></div><div class="drawer-body help-body"><section class="help-lead"><p>${body}</p></section><section class="drawer-section"><span class="eyebrow">LO ESENCIAL</span><div class="help-steps"><div><strong>1</strong><p><b>Capturá.</b> Persona, interacción, compromiso, oportunidad o reunión.</p></div><div><strong>2</strong><p><b>Volvé al contexto.</b> Cada relación reúne su historia completa.</p></div><div><strong>3</strong><p><b>Actuá.</b> Hoy y Agenda te muestran lo que merece atención.</p></div></div></section><section class="drawer-section"><span class="eyebrow">ATAJOS</span><div class="shortcut-list"><div><kbd>⌘/Ctrl K</kbd><span>Buscar personas o crear registros</span></div><div><kbd>ESC</kbd><span>Cerrar paneles y modales</span></div></div></section><section class="drawer-section"><span class="eyebrow">DATOS Y PRIVACIDAD</span><p class="context-copy">En modo local, todo vive en este navegador. Con Supabase configurado, ORBITA sincroniza un workspace por usuario y la base debe tener RLS habilitado. Nunca uses una secret/service key en frontend.</p></section><div class="drawer-footer-actions"><button class="btn btn-primary" data-action="open-capture">${icon("plus")} Capturar algo</button><button class="btn btn-ghost" data-action="start-onboarding">Repetir onboarding</button></div></div>`;
+  openDrawer();
+}
+
+function openAuditDrawer() {
+  const audit = auditStore(store);
+  const status = audit.ok ? "SALUDABLE" : "REQUIERE ATENCIÓN";
+  drawerContent.innerHTML = `<div class="drawer-head"><button class="icon-btn drawer-close" data-action="close-drawer">${icon("close")}</button><div><span class="eyebrow">AUDITORÍA DEL WORKSPACE</span><h2>${status}</h2><p>${audit.errors} errores · ${audit.warnings} advertencias · ${(audit.sizeBytes/1024).toFixed(1)} KB</p></div></div><div class="drawer-body"><section class="audit-score ${audit.ok?"good":"risk"}"><strong>${audit.ok?"OK":"!"}</strong><div><h3>${audit.ok?"La estructura de datos es consistente.":"Hay referencias o datos que conviene reparar."}</h3><p>La auditoría revisa IDs duplicados, referencias huérfanas, fechas inválidas y tamaño local.</p></div></section><section class="drawer-section"><span class="eyebrow">HALLAZGOS</span>${audit.issues.length?`<div class="audit-list">${audit.issues.map(i=>`<div class="audit-item ${i.severity}"><span>${i.severity==="error"?"ERROR":"AVISO"}</span><p>${esc(i.message)}</p></div>`).join("")}</div>`:`<p class="context-copy">No encontramos problemas estructurales en este workspace.</p>`}</section><div class="drawer-footer-actions">${audit.issues.length?`<button class="btn btn-primary" data-action="repair-store">${icon("refresh")} Reparar automáticamente</button>`:""}<button class="btn btn-ghost" data-action="export-json">${icon("download")} Backup antes de tocar nada</button></div></div>`;
+  openDrawer();
+}
+
+async function enterApp(session, { recovery = false } = {}) {
+  authSession = session?.mode === "cloud" ? await hydrateUser(session) : session;
+  authRecovery = recovery;
+  if (recovery && authSession?.mode === "cloud") {
+    showAuth("password");
+    return;
+  }
+  hideAuth();
+  if (authSession?.mode === "cloud" && authSession.user?.id) {
+    const local = loadStore();
+    try {
+      const remote = await loadCloudWorkspace(authSession.user.id);
+      if (remote?.workspace) {
+        const remoteStore = normalizeStore(remote.workspace);
+        const localTime = Date.parse(local.updatedAt || 0) || 0;
+        const remoteTime = Date.parse(remote.updatedAt || remoteStore.updatedAt || 0) || 0;
+        store = remoteTime >= localTime ? remoteStore : local;
+        if (localTime > remoteTime) scheduleCloudSync(); else setSyncStatus("synced");
+      } else {
+        store = local;
+        setSyncStatus("syncing");
+        await saveCloudWorkspace(authSession.user.id, store);
+        setSyncStatus("synced");
+      }
+    } catch (error) {
+      console.error("ORBITA cloud bootstrap", error);
+      store = local;
+      setSyncStatus("error");
+    }
+  } else {
+    store = loadStore({ allowLegacy: true });
+    setSyncStatus("local");
+  }
+  if (!location.hash || location.hash.includes("access_token=")) location.hash = "#/today";
+  renderCurrentRoute();
+  updateSignalBadge();
+  if (!store.profile.onboardingComplete) showOnboarding(0);
+}
+
+async function bootstrap() {
+  try {
+    const result = await bootstrapAuth();
+    if (!result.session) {
+      showAuth("login", result.error || "");
+      return;
+    }
+    await enterApp(result.session, { recovery: result.recovery });
+  } catch (error) {
+    console.error(error);
+    showAuth("login", "No pudimos recuperar tu sesión. Volvé a ingresar.");
+  }
+}
+
+async function handleAction(target) {
   const el = target.closest("[data-action],[data-route]");
   if (!el) return;
   if (el.dataset.route) { go(el.dataset.route); return; }
   const action = el.dataset.action;
   const id = el.dataset.id;
-  if (action === "open-capture") openCapture();
+  if (action === "auth-view") showAuth(el.dataset.value || "login");
+  else if (action === "auth-local") { authSession = useLocalMode(); await enterApp(authSession); }
+  else if (action === "onboarding-next") showOnboarding(ui.onboardingStep + 1);
+  else if (action === "onboarding-back") showOnboarding(ui.onboardingStep - 1);
+  else if (action === "onboarding-finish") finishOnboarding(el.dataset.value || "keep");
+  else if (action === "open-help") openHelp(currentRoute());
+  else if (action === "start-onboarding") { closeDrawer(); showOnboarding(0); }
+  else if (action === "sync-now") await syncNow();
+  else if (action === "open-audit") openAuditDrawer();
+  else if (action === "repair-store") { if (confirm("¿Reparar el workspace? ORBITA normalizará datos y eliminará referencias huérfanas. Recomendamos descargar un backup antes.")) { store = repairStore(store); closeDrawer(); saveStore("Workspace reparado"); } }
+  else if (action === "sign-out") { if (authSession?.mode === "cloud") await syncNow({ quiet: true }); await signOut(); authSession = null; closeDrawer(); closeModal(); closeCommand(); showAuth("login"); }
+  else if (action === "open-capture") openCapture();
   else if (action === "capture-kind") openEntityForm(el.dataset.kind, "", el.dataset.personId || ui.capturePersonId || "");
   else if (action === "capture-for-person") openCapture(id);
   else if (action === "open-person") openPersonDrawer(id);
@@ -580,7 +822,7 @@ function handleAction(target) {
   else if (action === "export-report") { downloadText(`orbita-informe-${new Date().toISOString().slice(0,10)}.md`, reportToMarkdown(store), "text/markdown;charset=utf-8"); toast("Informe descargado"); }
   else if (action === "import-json") importFile.click();
   else if (action === "edit-profile") openEntityForm("profile", "profile");
-  else if (action === "reset-demo") { if (confirm("¿Restaurar la demo inicial? Se reemplazarán los datos actuales.")) { store = normalizeStore(deepClone(seedStore)); closeDrawer(); saveStore("Demo restaurada"); } }
+  else if (action === "reset-demo") { if (confirm("¿Restaurar la demo inicial? Se reemplazarán los datos actuales.")) { const profile={...store.profile,onboardingComplete:true}; store = normalizeStore({...deepClone(seedStore),profile}); closeDrawer(); saveStore("Demo restaurada"); } }
   else if (action === "erase-all") { if (confirm("¿Empezar desde cero? Exportá un backup antes si querés conservar tus datos.")) { store = normalizeStore({ profile: store.profile, people:[],interactions:[],commitments:[],opportunities:[],meetings:[] }); closeDrawer(); saveStore("Espacio vacío creado"); go("today"); } }
   else if (action === "command-capture") { closeCommand(); openEntityForm(el.dataset.kind); }
   else if (action === "command-person") { closeCommand(); openPersonDrawer(id); }
@@ -597,8 +839,55 @@ document.addEventListener("input", event => {
   if (event.target.id === "people-search") { ui.peopleQuery = event.target.value; const pos = event.target.selectionStart; renderCurrentRoute(); const input = document.querySelector("#people-search"); input?.focus(); input?.setSelectionRange(pos,pos); }
 });
 
-document.addEventListener("submit", event => {
-  if (event.target.id === "entity-form") { event.preventDefault(); submitEntityForm(event.target); }
+document.addEventListener("submit", async event => {
+  const form = event.target;
+  if (form.id === "entity-form") { event.preventDefault(); submitEntityForm(form); return; }
+  if (form.id === "auth-login-form") {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(form).entries());
+    const button = form.querySelector('button[type="submit"]'); if (button) button.disabled = true;
+    try { const session = await signIn(String(data.email).trim(), String(data.password)); await enterApp(session); }
+    catch (error) { showAuth("login", error.message || "No pudimos iniciar sesión."); }
+    return;
+  }
+  if (form.id === "auth-signup-form") {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(form).entries());
+    const button = form.querySelector('button[type="submit"]'); if (button) button.disabled = true;
+    try {
+      const result = await signUp(String(data.email).trim(), String(data.password), String(data.name || "").trim());
+      if (result.session) await enterApp(result.session);
+      else showAuth("login", "Cuenta creada. Revisá tu email para confirmar el acceso antes de ingresar.");
+    } catch (error) { showAuth("signup", error.message || "No pudimos crear la cuenta."); }
+    return;
+  }
+  if (form.id === "auth-recover-form") {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(form).entries());
+    try { await requestPasswordReset(String(data.email).trim()); showAuth("login", "Si la cuenta existe, vas a recibir un enlace para recuperar el acceso."); }
+    catch (error) { showAuth("recover", error.message || "No pudimos enviar el enlace."); }
+    return;
+  }
+  if (form.id === "auth-password-form") {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(form).entries());
+    if (data.password !== data.confirm) { showAuth("password", "Las contraseñas no coinciden."); return; }
+    try { await updatePassword(String(data.password)); authRecovery = false; await enterApp(authSession, { recovery: false }); toast("Contraseña actualizada"); }
+    catch (error) { showAuth("password", error.message || "No pudimos actualizar la contraseña."); }
+    return;
+  }
+  if (form.id === "onboarding-profile-form") {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(form).entries());
+    store.profile = { ...store.profile, name: String(data.name).trim() || "Mi espacio", role: String(data.role || "").trim(), focus: String(data.focus || "").trim() };
+    showOnboarding(2); return;
+  }
+  if (form.id === "onboarding-goals-form") {
+    event.preventDefault();
+    const fd = new FormData(form);
+    store.profile = { ...store.profile, goals: fd.getAll("goals").map(String), defaultCadenceDays: Number(fd.get("defaultCadenceDays") || 30) };
+    showOnboarding(3); return;
+  }
 });
 
 document.querySelector("#search-trigger").addEventListener("click", openCommand);
@@ -613,10 +902,12 @@ importFile.addEventListener("change", async () => {
   try {
     const parsed = JSON.parse(await file.text());
     if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.people) || !Array.isArray(parsed.interactions) || !Array.isArray(parsed.commitments) || !Array.isArray(parsed.opportunities) || !Array.isArray(parsed.meetings)) throw new Error("Formato inválido");
-    const normalized = normalizeStore(parsed);
-    if (!confirm(`Importar ${normalized.people.length} personas y reemplazar los datos actuales?`)) return;
+    let normalized = normalizeStore(parsed);
+    const audit = auditStore(normalized);
+    if (!confirm(`Importar ${normalized.people.length} personas y reemplazar los datos actuales?${audit.errors ? `\n\nDetectamos ${audit.errors} problema(s) estructural(es) y ORBITA intentará repararlos.` : ""}`)) return;
+    if (audit.errors) normalized = repairStore(normalized);
     store = normalized;
-    saveStore("Backup importado");
+    saveStore("Backup importado y validado");
   } catch {
     toast("El archivo no parece ser un backup válido de ORBITA.", "warn");
   }
@@ -628,7 +919,7 @@ importCsvFile.addEventListener("change", async () => {
     const contacts=parseContactsCSV(await file.text());
     const existing=new Set(store.people.map(p=>(p.email||`${p.name}|${p.company}`).trim().toLowerCase()));
     let added=0, skipped=0;
-    for(const contact of contacts){const key=(contact.email||`${contact.name}|${contact.company}`).trim().toLowerCase();if(existing.has(key)){skipped++;continue;}existing.add(key);store.people.push({id:makeId("p"),...contact,linkedin:"",circle:"Nuevo",cadenceDays:30,nextFollowUp:"",notes:"",createdAt:new Date().toISOString()});added++;}
+    for(const contact of contacts){const key=(contact.email||`${contact.name}|${contact.company}`).trim().toLowerCase();if(existing.has(key)){skipped++;continue;}existing.add(key);store.people.push({id:makeId("p"),...contact,linkedin:"",circle:"Nuevo",cadenceDays:store.profile.defaultCadenceDays||30,nextFollowUp:"",notes:"",createdAt:new Date().toISOString()});added++;}
     if(!added) throw new Error("Todos los contactos ya existen");
     saveStore(`${added} contacto${added===1?"":"s"} importado${added===1?"":"s"}${skipped?` · ${skipped} duplicado${skipped===1?"":"s"} omitido${skipped===1?"":"s"}`:""}`); go("people");
   } catch(error){ toast(`No pude importar el CSV: ${error.message}`,"warn"); }
@@ -637,6 +928,4 @@ importCsvFile.addEventListener("change", async () => {
 window.addEventListener("hashchange", renderCurrentRoute);
 
 hydrateIcons();
-if (!location.hash) location.hash = "#/today";
-renderCurrentRoute();
-updateSignalBadge();
+bootstrap();

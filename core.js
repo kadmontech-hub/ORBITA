@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export function deepClone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -35,7 +35,10 @@ export function normalizeStore(input) {
     profile: {
       name: source.profile?.name || "Mi espacio",
       role: source.profile?.role || "Founder",
-      focus: source.profile?.focus || "Networking profesional"
+      focus: source.profile?.focus || "Networking profesional",
+      onboardingComplete: Boolean(source.profile?.onboardingComplete),
+      goals: Array.isArray(source.profile?.goals) ? source.profile.goals.filter(Boolean).slice(0, 8) : [],
+      defaultCadenceDays: Math.max(1, Math.min(365, Number(source.profile?.defaultCadenceDays || 30)))
     },
     people: Array.isArray(source.people) ? source.people.map(p => ({
       id: p.id || makeId("p"),
@@ -316,4 +319,57 @@ export function parseContactsCSV(text) {
   for(const line of lines.slice(1)){const row=parseLine(line),get=k=>idx[k]>=0?(row[idx[k]]||"").trim():"",name=get("name");if(!name)continue;people.push({name,role:get("role"),company:get("company"),city:get("city"),email:get("email"),phone:get("phone"),relation:get("relation"),tags:get("tags").split(/[;|]/).map(x=>x.trim()).filter(Boolean)})}
   if(!people.length) throw new Error("No se encontraron filas válidas");
   return people;
+}
+
+
+export function auditStore(store) {
+  const issues = [];
+  const collections = ["people", "interactions", "commitments", "opportunities", "meetings"];
+  for (const key of collections) {
+    const seen = new Set();
+    for (const entity of store[key] || []) {
+      if (!entity?.id) issues.push({ severity: "error", code: "missing-id", collection: key, message: `${key}: registro sin ID` });
+      else if (seen.has(entity.id)) issues.push({ severity: "error", code: "duplicate-id", collection: key, entityId: entity.id, message: `${key}: ID duplicado ${entity.id}` });
+      else seen.add(entity.id);
+    }
+  }
+  const personIds = new Set((store.people || []).map(p => p.id));
+  for (const key of ["interactions", "commitments", "opportunities", "meetings"]) {
+    for (const entity of store[key] || []) {
+      if (!entity.personId || !personIds.has(entity.personId)) issues.push({ severity: "error", code: "orphan", collection: key, entityId: entity.id, message: `${key}: referencia a persona inexistente` });
+    }
+  }
+  for (const person of store.people || []) {
+    if (!String(person.name || "").trim()) issues.push({ severity: "error", code: "missing-name", collection: "people", entityId: person.id, message: "Persona sin nombre" });
+    if (!Number.isFinite(Number(person.cadenceDays)) || Number(person.cadenceDays) < 1) issues.push({ severity: "warn", code: "bad-cadence", collection: "people", entityId: person.id, message: `${person.name}: cadencia inválida` });
+    if (person.nextFollowUp && !toDate(person.nextFollowUp)) issues.push({ severity: "warn", code: "bad-followup", collection: "people", entityId: person.id, message: `${person.name}: follow-up inválido` });
+  }
+  for (const meeting of store.meetings || []) if (!toDate(meeting.start)) issues.push({ severity: "error", code: "bad-meeting-date", collection: "meetings", entityId: meeting.id, message: `${meeting.title}: fecha inválida` });
+  for (const interaction of store.interactions || []) if (!toDate(interaction.date)) issues.push({ severity: "warn", code: "bad-interaction-date", collection: "interactions", entityId: interaction.id, message: `${interaction.title}: fecha inválida` });
+  const sizeBytes = new Blob([JSON.stringify(store)]).size;
+  if (sizeBytes > 3_500_000) issues.push({ severity: "warn", code: "large-local-store", collection: "store", message: "El espacio local supera 3.5 MB; conviene exportar y activar sync cloud." });
+  return {
+    ok: !issues.some(i => i.severity === "error"),
+    issues,
+    errors: issues.filter(i => i.severity === "error").length,
+    warnings: issues.filter(i => i.severity === "warn").length,
+    sizeBytes
+  };
+}
+
+export function repairStore(input) {
+  const store = normalizeStore(input);
+  const personIds = new Set(store.people.map(p => p.id));
+  store.interactions = store.interactions.filter(x => personIds.has(x.personId));
+  store.commitments = store.commitments.filter(x => personIds.has(x.personId));
+  store.opportunities = store.opportunities.filter(x => personIds.has(x.personId));
+  store.meetings = store.meetings.filter(x => personIds.has(x.personId));
+  const dedupe = list => { const seen = new Set(); return list.filter(x => x.id && !seen.has(x.id) && seen.add(x.id)); };
+  store.people = dedupe(store.people);
+  store.interactions = dedupe(store.interactions);
+  store.commitments = dedupe(store.commitments);
+  store.opportunities = dedupe(store.opportunities);
+  store.meetings = dedupe(store.meetings);
+  store.updatedAt = new Date().toISOString();
+  return store;
 }

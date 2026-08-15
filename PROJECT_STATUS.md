@@ -1,42 +1,50 @@
 # ORBITA — Project Status
 
-**Release:** V0.4.0  
+**Release:** V0.5.0 — Auth / Onboarding / Audit  
 **Stage:** Functional manual-first MVP  
-**Persistence:** Browser localStorage  
-**Backend:** Not implemented  
-**External integrations:** Not implemented intentionally  
-**AI runtime:** Not implemented intentionally
+**Target:** Vercel  
+**Primary user:** founders / entrepreneurs  
+**Core thesis:** contexto y acción alrededor de relaciones, no gestión de leads.
 
-## Current product decision
+## Implementado
 
-The product is intentionally manual-first. The current validation question is whether high-quality manual relational context produces enough recurring value before automating ingestion.
+- [x] 5 rutas canónicas: Hoy, Personas, Red, Agenda, Datos
+- [x] CRUD manual del dominio principal
+- [x] 16 relaciones demo
+- [x] Meeting Brief factual
+- [x] Agenda Día / Semana / Mes
+- [x] JSON / CSV / Markdown import/export
+- [x] Login/signup/recovery cloud-ready
+- [x] Modo local explícito
+- [x] Onboarding guiado
+- [x] Ayuda contextual
+- [x] Cache local scoped por usuario
+- [x] Cloud sync opcional
+- [x] Supabase SQL + RLS
+- [x] Auditoría / reparación de datos
+- [x] CSP y headers de seguridad
+- [x] Tests de dominio y checks estructurales
+- [x] Build Vercel sin dependencias npm
 
-## Implemented
+## Necesita configuración externa
 
-- Five-route product shell.
-- Larger, scan-friendly typography and controls.
-- Full person CRUD.
-- Full interaction CRUD.
-- Full commitment CRUD + completion state.
-- Full opportunity CRUD.
-- Full meeting CRUD + meeting brief + completed state.
-- Editable workspace profile.
-- Search and relationship filters.
-- Functional network map.
-- Agenda day/week/month with temporal navigation and clickable dates.
-- CSV contact import.
-- JSON backup/import.
-- CSV export.
-- Markdown report export.
-- Responsive desktop/tablet/mobile layouts.
-- 16-person enriched demo dataset.
+- [ ] Proyecto Supabase real
+- [ ] Ejecutar schema SQL
+- [ ] Site URL / Redirect URLs
+- [ ] Variables de entorno en Vercel
+- [ ] SMTP / anti-abuso antes de beta pública
 
-## Deliberately deferred
+## No implementado deliberadamente
 
-- Authentication.
-- Multi-user backend.
-- Gmail / Calendar / social ingestion.
-- LLM recommendations.
-- Autonomous messaging.
-- Knowledge graph infrastructure.
-- Relationship scoring presented as human value.
+- OAuth social
+- Gmail / Calendar / LinkedIn / WhatsApp
+- IA real
+- colaboración de equipos
+- graph DB / vector DB
+- billing
+- analytics de producto
+- MFA
+
+## Prioridad siguiente
+
+Poner V0.5 delante de usuarios y convertir uso manual en evidencia para decidir qué automatizar y qué inteligencia merece construir ORBITA.

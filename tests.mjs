@@ -1,11 +1,14 @@
 import { seedStore } from "./seed.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { normalizeStore, relationshipState, computeSignals, buildMeetingBrief, peopleToCSV, reportToMarkdown, daysBetween, parseContactsCSV } from "./core.js";
+import {
+  normalizeStore, relationshipState, computeSignals, buildMeetingBrief, peopleToCSV,
+  reportToMarkdown, daysBetween, parseContactsCSV, auditStore, repairStore, SCHEMA_VERSION
+} from "./core.js";
 
 const fixedNow = new Date("2026-08-15T12:00:00-03:00");
 const base = normalizeStore({
-  profile:{name:"Test"},
+  profile:{name:"Test",onboardingComplete:true,goals:["followups"],defaultCadenceDays:30},
   people:[{id:"p1",name:"Ana Test",circle:"Estratégico",cadenceDays:10,relation:"Contexto",tags:["IA"]}],
   interactions:[{id:"i1",personId:"p1",date:"2026-07-25T12:00:00-03:00",type:"Reunión",title:"Última",notes:"Nota"}],
   commitments:[{id:"c1",personId:"p1",title:"Enviar deck",dueDate:"2026-08-14",status:"open"}],
@@ -13,16 +16,22 @@ const base = normalizeStore({
   meetings:[{id:"m1",personId:"p1",title:"Café",start:"2026-08-15T15:00:00-03:00",durationMin:30,status:"upcoming",notes:"Preparar"}]
 });
 
-test("normalization creates canonical arrays",()=>{ assert.equal(base.schemaVersion,2); assert.equal(base.people.length,1); assert.equal(base.interactions[0].source,"manual"); });
+test("normalization creates canonical V3 store",()=>{
+  assert.equal(SCHEMA_VERSION,3);
+  assert.equal(base.schemaVersion,3);
+  assert.equal(base.people.length,1);
+  assert.equal(base.interactions[0].source,"manual");
+  assert.equal(base.profile.onboardingComplete,true);
+  assert.equal(base.profile.defaultCadenceDays,30);
+});
 test("date-only arithmetic is stable",()=>{ assert.equal(daysBetween("2026-08-14","2026-08-15"),1); });
 test("relationship falls out of cadence",()=>{ const rel=relationshipState(base,base.people[0],fixedNow); assert.equal(rel.tone,"risk"); assert.equal(rel.label,"Enfriándose"); });
 test("signals prioritize overdue commitment and imminent meeting",()=>{ const signals=computeSignals(base,fixedNow); assert.ok(signals.some(s=>s.type==="commitment"&&s.tone==="risk")); assert.ok(signals.some(s=>s.type==="meeting")); assert.equal(signals[0].type,"commitment"); });
 test("meeting brief uses factual context",()=>{ const brief=buildMeetingBrief(base,"m1"); assert.equal(brief.person.name,"Ana Test"); assert.equal(brief.commitments[0].title,"Enviar deck"); assert.equal(brief.suggestedFocus,"Enviar deck"); });
 test("CSV export includes people",()=>{ const csv=peopleToCSV(base); assert.match(csv,/Ana Test/); assert.match(csv,/Estratégico/); });
 test("Markdown report includes relationship context",()=>{ const md=reportToMarkdown(base,fixedNow); assert.match(md,/ORBITA/); assert.match(md,/Ana Test/); assert.match(md,/Contexto/); });
-test("empty store remains valid",()=>{ const empty=normalizeStore({}); assert.deepEqual(empty.people,[]); assert.deepEqual(empty.meetings,[]); });
-
+test("empty store remains valid",()=>{ const empty=normalizeStore({}); assert.deepEqual(empty.people,[]); assert.deepEqual(empty.meetings,[]); assert.equal(empty.profile.onboardingComplete,false); });
 test("CSV contact import parses Spanish headers and quoted commas",()=>{ const rows=parseContactsCSV("Nombre,Rol,Empresa,Tags\n\"Ana Pérez\",Founder,Acme,IA|SaaS"); assert.equal(rows.length,1); assert.equal(rows[0].name,"Ana Pérez"); assert.deepEqual(rows[0].tags,["IA","SaaS"]); });
-
-
 test("enriched demo contains 16 people",()=>{ assert.equal(seedStore.people.length,16); assert.ok(seedStore.interactions.length>=16); });
+test("audit detects orphaned records",()=>{ const broken=normalizeStore({...base,interactions:[...base.interactions,{id:"orphan",personId:"missing",date:new Date().toISOString(),title:"X"}]}); const audit=auditStore(broken); assert.equal(audit.ok,false); assert.ok(audit.issues.some(i=>i.code==="orphan")); });
+test("repair removes orphaned records",()=>{ const broken=normalizeStore({...base,commitments:[...base.commitments,{id:"cx",personId:"missing",title:"X"}]}); const repaired=repairStore(broken); assert.equal(repaired.commitments.some(c=>c.id==="cx"),false); assert.equal(auditStore(repaired).ok,true); });

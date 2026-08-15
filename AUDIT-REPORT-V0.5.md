@@ -1,92 +1,144 @@
 # ORBITA — Auditoría integral V0.5
 
-Fecha: 2026-08-15  
-Alcance: producto, UX, datos, auth, seguridad, build, deploy y coherencia conceptual.
+**Fecha:** 2026-08-15  
+**Patch auditado:** 0.5.1  
+**Alcance:** producto, UX, datos, auth, sincronización, seguridad, build, deploy y reproducibilidad operativa.
 
-## Veredicto
+## Veredicto ejecutivo
 
-La base V0.4 era una muy buena demo funcional local, pero todavía asumía un único usuario/navegador y carecía de una capa clara de entrada, orientación, integridad y propiedad de datos. V0.5 corrige esos gaps sin agregar nuevas secciones principales ni convertir ORBITA en una SaaS genérica.
+V0.5 ya no es solamente una demo local. Con el hardening 0.5.1 existe una base multiusuario defendible para beta: proyecto Supabase dedicado, aislamiento por usuario, revisión optimista, eliminación server-side, migraciones reproducibles y controles de browser/deploy.
 
-## Hallazgos corregidos
+No se declara “production-grade final”: quedan controles externos deliberadamente marcados como gates antes de una beta pública grande o de ingestión automática de fuentes sensibles.
 
-### P0 — Sin frontera de usuario
+## Hallazgos P0/P1 corregidos
 
-**Antes:** todos los datos vivían en un único `localStorage` global.  
-**Ahora:** el cache se scopea por usuario (`orbita.store.v3.<user_id>`) y existe un camino cloud con Supabase Auth + RLS.
+### P0 — Sin aislamiento real de usuario
 
-### P0 — Auth inexistente
+**Corregido:** `orbita_workspaces.user_id` referencia `auth.users(id)`, RLS y FORCE RLS están activos, `anon` no tiene acceso y todas las políticas se limitan al propietario autenticado.
 
-**Antes:** la aplicación entraba directamente.  
-**Ahora:** login/signup/recovery/password update/logout y refresh de sesión están implementados para builds cloud. Si Supabase no está configurado, el producto lo declara y ofrece Modo local; no simula autenticación.
+### P0 — Riesgo de overwrite entre dispositivos
 
-### P0 — Persistencia cloud sin aislamiento
+**Antes:** sync basado principalmente en timestamps / last-write-wins.  
+**Ahora:** `revision` es server-controlled y cada PATCH exige la revisión esperada. Un writer obsoleto recibe conflicto y ORBITA no pisa cambios remotos.
 
-**Antes:** no existía.  
-**Ahora:** `orbita_workspaces.user_id` referencia `auth.users`, RLS está habilitado y las políticas exigen `auth.uid() = user_id`.
+### P0 — Fresh browser podía parecer “más nuevo” que cloud
 
-### P1 — Sin onboarding
+`normalizeStore({})` genera un `updatedAt` actual. En un navegador limpio, esa fecha podía superar la fecha del workspace cloud y provocar un overwrite vacío durante bootstrap si no existía metadata de sync.
 
-**Antes:** el usuario llegaba a una interfaz densa sin explicación inicial.  
-**Ahora:** wizard de cuatro etapas: propósito → identidad → objetivos/cadencia → punto de partida.
+**Corregido:** ORBITA distingue si realmente existe un snapshot local. Sin snapshot local confiable, cloud gana siempre.
 
-### P1 — Sin ayuda contextual
+### P0 — Operación privilegiada de borrado de cuenta
 
-**Antes:** había que comprender ORBITA explorando.  
-**Ahora:** cada ruta tiene ayuda contextual, principios de uso, atajos y explicación de privacidad.
+**Corregido:** `delete-account` vive como Supabase Edge Function con JWT obligatorio. La función valida usuario + origen + método + confirmación y usa privilegios administrativos exclusivamente server-side. El workspace se elimina por FK cascade.
 
-### P1 — Métricas que podían parecer más precisas de lo que eran
+### P1 — Cliente podía escribir metadatos de integridad
 
-**Antes:** existían estimaciones artificiales como horas de “información recuperable” y un pulso con baseline arbitrario.  
-**Ahora:** el pulso representa el porcentaje de relaciones dentro de la cadencia configurada; memoria, compromisos, interacciones y organizaciones muestran conteos observables. También se renombraron métricas de Red para no llamar “comunidades” a empresas ni “conectados” a una lista arbitraria.
+**Corregido:** permisos de columna limitan INSERT a `user_id/workspace` y UPDATE a `workspace`. Revisión, timestamps, user_id y payload schema se controlan en DB.
 
-### P1 — Imports sin diagnóstico estructural suficiente
+### P1 — Políticas RLS con overhead evitable
 
-**Ahora:** JSON importado se normaliza, audita y, si corresponde, se repara tras consentimiento. El workspace tiene auditoría manual accesible desde Configuración.
+Supabase Performance Advisor detectó 4 warnings `auth_rls_initplan` en la primera versión de las políticas.
 
-### P1 — Datos corruptos u huérfanos
+**Corregido:** llamadas Auth quedaron envueltas como subqueries init-plan. Performance Advisor posterior: **0 findings**.
 
-**Ahora:** `auditStore()` detecta IDs duplicados, referencias a personas inexistentes, fechas inválidas, cadencias inválidas y tamaño local elevado. `repairStore()` elimina referencias huérfanas y normaliza el estado.
+### P1 — Superficie web demasiado genérica
 
-### P1 — Sin estado visible de persistencia
+**Corregido:** CSP `connect-src` ya no permite cualquier `*.supabase.co`; acepta únicamente el proyecto ORBITA. Referrer = `no-referrer`, cross-origin headers más restrictivos y runtime `config.js` no-store.
 
-**Ahora:** la UI diferencia `LOCAL`, `GUARDANDO…`, `SINCRONIZADO` y `ERROR SYNC`.
+### P1 — Password baseline débil como UX
 
-### P1 — Superficie de seguridad web básica
+**Corregido en cliente:** 12+ caracteres con mayúscula, minúscula, número y símbolo.  
+**Pendiente manual obligatorio:** reflejar la misma regla en Supabase, porque el cliente no es la frontera de seguridad.
 
-**Ahora:** CSP, anti-framing, nosniff, referrer policy, permissions policy, checks de secretos y RLS-ready.
+### P1 — Infra no reproducible
 
-### P2 — Migración desde versiones previas
+**Corregido:** las tres migraciones realmente aplicadas quedan versionadas en `supabase/migrations/`, el snapshot final vive en `supabase/schema.sql` y la Edge Function desplegada también queda en source.
 
-V0.5 detecta `orbita.store.v2` durante onboarding y puede recuperarlo. La migración no se fuerza para no contaminar workspaces nuevos.
+## Verificación real de Supabase
 
-## Decisiones deliberadamente NO tomadas
+Proyecto: ORBITA, São Paulo.
 
-- No se agregó OAuth social todavía.
-- No se agregó LinkedIn/Gmail/Calendar todavía.
-- No se agregó vector DB.
-- No se agregó graph DB.
-- No se normalizó todo Postgres.
-- No se agregó un backend propio solo por arquitectura.
-- No se agregó IA ficticia.
-- No se agregaron más rutas principales.
+- ACTIVE_HEALTHY.
+- Security Advisor: **0 findings** tras hardening.
+- Performance Advisor: **0 findings** tras optimización.
+- RLS enabled: **true**.
+- FORCE RLS: **true**.
+- `anon` SELECT: **false**.
+- `anon` INSERT: **false**.
+- 4 políticas owner-scoped presentes.
+- Edge Function `delete-account`: ACTIVE, JWT verification enabled.
 
-## Riesgos abiertos
+## Riesgos abiertos / gates
 
-1. **Auth cloud requiere configuración real de Supabase** y no puede validarse E2E contra un backend inexistente.
-2. **Sesiones en localStorage:** suficiente para MVP web con mitigaciones, no máxima seguridad.
-3. **Last-write-wins:** posible pérdida del último cambio si el mismo usuario modifica simultáneamente desde varios dispositivos.
-4. **JSONB único:** no es la arquitectura final si el volumen o la colaboración crecen.
-5. **Email auth:** antes de beta pública conviene SMTP propio, protección anti-abuso y revisión de redirect URLs.
-6. **No hay eliminación de cuenta Auth**, MFA ni equipos compartidos todavía.
-7. **Privacidad de datos relacionales:** antes de ingestión automática necesitaremos políticas de consentimiento, retención y fuentes más estrictas.
+### Gate A — Session architecture
 
-## Gate recomendado para V0.6
+Auth client-only persiste tokens en localStorage. Es suficiente para esta etapa con CSP/escaping, pero no se considera arquitectura definitiva para correo, mensajería, redes o datos de alta sensibilidad.
 
-No sumar otra gran capa de infraestructura. Primero:
+**Antes de ese salto:** revisar PKCE + cookies HttpOnly/Secure/SameSite y mover la sesión a una capa server-assisted.
 
-- desplegar V0.5;
-- configurar Supabase staging/production;
-- probar onboarding con usuarios;
-- observar qué datos cargan manualmente;
-- medir retorno al producto;
-- validar qué señales realmente generan una acción.
+### Gate B — Anti-abuse / email
+
+Antes de beta pública abierta:
+
+- custom SMTP;
+- CAPTCHA/Turnstile;
+- rate limits revisados;
+- OTP expiry ≤ 3600 s;
+- email confirmation server-side;
+- password policy server-side.
+
+### Gate C — Gobernanza y acceso administrativo
+
+- MFA/2FA para Supabase org owner;
+- 2FA para GitHub/Vercel;
+- idealmente segundo owner administrativo cuando el proyecto tenga valor operativo real;
+- principio de menor privilegio para futuros colaboradores.
+
+### Gate D — Data governance
+
+Antes de ingestión automática:
+
+- Privacy Policy / Terms;
+- consentimiento por fuente;
+- política de retención/eliminación;
+- trazabilidad de origen de hechos;
+- clasificación de datos sensibles;
+- política de exportación y portabilidad.
+
+### Gate E — Recovery / escala
+
+Free sirve para construcción y validación. Antes de una ronda, beta con datos valiosos o usuarios de pago, definir formalmente RPO/RTO, backups/PITR, staging/migrations y observabilidad acorde al plan elegido.
+
+## Decisiones que NO tomamos
+
+- No normalizamos todo Postgres sin queries reales.
+- No agregamos graph/vector DB por anticipación.
+- No agregamos un backend adicional si Supabase ya resuelve el boundary actual.
+- No habilitamos OAuth, teléfono o anonymous Auth sin caso de uso.
+- No agregamos integraciones sensibles antes de cerrar el modelo de trust.
+
+## Próxima prueba que decide avance
+
+**Cloud activation + E2E de dos usuarios.**
+
+Hasta que no confirmemos signup, email confirmation, login, persistence, recuperación, isolation y conflict behavior en producción/staging real, no corresponde abrir una nueva gran línea de features.
+
+## Observación de infraestructura — Realtime de Supabase (no bloqueante)
+
+Durante la auditoría del proyecto recién provisionado, los logs de Postgres mostraron periódicamente `relation "realtime.subscription" does not exist` y el servicio Realtime informó que todavía no encontraba un supervisor de base para el tenant. El schema `realtime` permanece vacío.
+
+ORBITA V0.5 **no utiliza Supabase Realtime**: Auth y persistencia operan mediante Auth + Data API/PostgREST sobre `public.orbita_workspaces`. Los Security/Performance Advisors permanecen en **0 findings**, por lo que esta observación no bloquea la activación cloud actual.
+
+Decisión: **no crear manualmente tablas administradas por Supabase dentro del schema `realtime`**. Mantener Realtime fuera del alcance de V0.5, monitorear el provisioning y, si el error persiste antes de adoptar Realtime, escalarlo a soporte de Supabase.
+
+## Prueba de aislamiento RLS contra infraestructura real
+
+Se ejecutó una prueba transaccional reversible simulando dos usuarios autenticados distintos contra el proyecto ORBITA real:
+
+- A puede leer su propio workspace: **1 fila**.
+- B puede leer el workspace de A: **0 filas**.
+- B puede modificar el workspace de A: **0 filas**.
+- B puede leer su propio workspace: **1 fila**.
+- A puede leer el workspace de B: **0 filas**.
+
+La transacción fue revertida; no quedaron usuarios ni datos de prueba. Resultado: **PASS**.

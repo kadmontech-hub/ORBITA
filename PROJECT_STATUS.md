@@ -1,50 +1,73 @@
 # ORBITA — Project Status
 
-**Release:** V0.5.0 — Auth / Onboarding / Audit  
-**Stage:** Functional manual-first MVP  
-**Target:** Vercel  
-**Primary user:** founders / entrepreneurs  
-**Core thesis:** contexto y acción alrededor de relaciones, no gestión de leads.
+**Product generation:** V0.5  
+**Patch:** 0.5.1 — Security / Cloud Hardening  
+**Stage:** Functional manual-first MVP moving from local prototype to real multi-user cloud beta  
+**Frontend:** Vercel  
+**Backend/Auth:** Supabase ORBITA (`sa-east-1`)  
+**Primary user:** founders / entrepreneurs
 
-## Implementado
+## Product implemented
 
-- [x] 5 rutas canónicas: Hoy, Personas, Red, Agenda, Datos
-- [x] CRUD manual del dominio principal
-- [x] 16 relaciones demo
-- [x] Meeting Brief factual
-- [x] Agenda Día / Semana / Mes
+- [x] 5 canonical routes: Hoy, Personas, Red, Agenda, Datos
+- [x] Full manual CRUD for people, interactions, commitments, opportunities and meetings
+- [x] 16-person demo dataset
+- [x] Factual Meeting Brief
+- [x] Agenda Day / Week / Month
 - [x] JSON / CSV / Markdown import/export
-- [x] Login/signup/recovery cloud-ready
-- [x] Modo local explícito
-- [x] Onboarding guiado
-- [x] Ayuda contextual
-- [x] Cache local scoped por usuario
-- [x] Cloud sync opcional
-- [x] Supabase SQL + RLS
-- [x] Auditoría / reparación de datos
-- [x] CSP y headers de seguridad
-- [x] Tests de dominio y checks estructurales
-- [x] Build Vercel sin dependencias npm
+- [x] Onboarding and contextual help
+- [x] Search / command palette
+- [x] Responsive UI
 
-## Necesita configuración externa
+## Cloud/security implemented
 
-- [ ] Proyecto Supabase real
-- [ ] Ejecutar schema SQL
-- [ ] Site URL / Redirect URLs
-- [ ] Variables de entorno en Vercel
-- [ ] SMTP / anti-abuso antes de beta pública
+- [x] Dedicated Supabase ORBITA project in São Paulo
+- [x] Email/password Auth client flows
+- [x] Per-user cloud workspace
+- [x] Local cache scoped by authenticated user
+- [x] RLS + FORCE RLS
+- [x] `anon` database access revoked
+- [x] Anonymous Auth users rejected by RLS
+- [x] Least-privilege column grants
+- [x] Server-controlled timestamps / payload version / revision
+- [x] Optimistic concurrency: stale device cannot silently overwrite newer cloud data
+- [x] Authenticated server-side account deletion Edge Function
+- [x] Canonical migration history in source tree
+- [x] Security Advisor: 0 findings after hardening
+- [x] Performance Advisor: 0 findings after hardening
+- [x] CSP and hardened response headers
 
-## No implementado deliberadamente
+## Manual activation still required
+
+- [ ] Add the 3 public ORBITA variables to Vercel Production and redeploy
+- [ ] Configure exact Supabase Site URL / Redirect URL
+- [ ] Verify server-side password policy and email confirmation settings
+- [ ] Run real signup/login/recovery/two-user RLS E2E
+
+## Gate before unrestricted public beta
+
+- [ ] Custom SMTP
+- [ ] CAPTCHA / Turnstile
+- [ ] Admin account MFA / 2FA
+- [ ] Auth rate-limit review
+- [ ] Privacy policy / Terms / retention rules appropriate for relational data
+- [ ] Decide custom production domain
+
+## Intentionally deferred
 
 - OAuth social
-- Gmail / Calendar / LinkedIn / WhatsApp
-- IA real
-- colaboración de equipos
-- graph DB / vector DB
+- Gmail / Calendar / LinkedIn / WhatsApp ingestion
+- AI recommendations
+- teams/shared workspaces
+- vector DB / graph DB
 - billing
-- analytics de producto
-- MFA
+- product analytics
+- app-level field encryption
 
-## Prioridad siguiente
+## Priority #1
 
-Poner V0.5 delante de usuarios y convertir uso manual en evidencia para decidir qué automatizar y qué inteligencia merece construir ORBITA.
+**Activate V0.5 cloud Auth in Vercel and complete a real two-user E2E security/persistence test before adding another major product surface.**
+
+## Observación de plataforma
+
+Supabase Realtime aún muestra señales de provisioning incompleto en el proyecto nuevo. **No bloquea V0.5**, porque ORBITA no usa Realtime. No intervenir manualmente el schema administrado; revisar nuevamente antes de incorporar Realtime en una versión futura.

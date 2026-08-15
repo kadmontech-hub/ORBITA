@@ -6,10 +6,11 @@ import {
   peopleToCSV, reportToMarkdown, parseContactsCSV, auditStore, repairStore
 } from "./core.js";
 import { bootstrapAuth, cloudIsConfigured, hydrateUser, requestPasswordReset, signIn, signOut, signUp, updatePassword, useLocalMode } from "./auth.js";
-import { loadCloudWorkspace, saveCloudWorkspace, testCloudConnection } from "./cloud.js";
+import { CloudConflictError, deleteCloudAccount, loadCloudWorkspace, saveCloudWorkspace, testCloudConnection } from "./cloud.js";
 
 const LEGACY_STORAGE_KEY = "orbita.store.v2";
 const STORAGE_PREFIX = "orbita.store.v3";
+const SYNC_META_PREFIX = "orbita.sync.v1";
 const ROUTES = {
   today: "Hoy",
   people: "Personas",
@@ -34,6 +35,7 @@ let authSession = null;
 let authRecovery = false;
 let syncTimer = null;
 let syncStatus = "local";
+let cloudRevision = null;
 let store = normalizeStore({});
 
 const viewRoot = document.querySelector("#view-root");
@@ -120,9 +122,56 @@ function safeExternalUrl(value = "") {
   }
 }
 
+function passwordPolicyError(value = "") {
+  const password = String(value);
+  if (password.length < 12) return "Usá al menos 12 caracteres.";
+  if (!/[a-z]/.test(password)) return "Agregá al menos una minúscula.";
+  if (!/[A-Z]/.test(password)) return "Agregá al menos una mayúscula.";
+  if (!/[0-9]/.test(password)) return "Agregá al menos un número.";
+  if (!/[^A-Za-z0-9]/.test(password)) return "Agregá al menos un símbolo.";
+  return "";
+}
+
 function storageKey() {
   const scope = authSession?.mode === "cloud" ? authSession.user?.id : "local";
   return `${STORAGE_PREFIX}.${scope || "local"}`;
+}
+
+function syncMetaKey() {
+  const scope = authSession?.mode === "cloud" ? authSession.user?.id : "local";
+  return `${SYNC_META_PREFIX}.${scope || "local"}`;
+}
+
+function readSyncMeta() {
+  if (authSession?.mode !== "cloud") return null;
+  try {
+    const raw = localStorage.getItem(syncMetaKey());
+    const meta = raw ? JSON.parse(raw) : null;
+    return meta && Number(meta.revision) >= 1 ? meta : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSyncMeta(result, localUpdatedAt = store.updatedAt) {
+  if (authSession?.mode !== "cloud" || !result?.revision) return;
+  const meta = {
+    revision: Number(result.revision),
+    serverUpdatedAt: result.updatedAt || "",
+    localUpdatedAt: localUpdatedAt || "",
+    savedAt: new Date().toISOString()
+  };
+  try { localStorage.setItem(syncMetaKey(), JSON.stringify(meta)); } catch { /* cache metadata is best-effort */ }
+}
+
+function persistLocalSnapshot(snapshot = store) {
+  try {
+    localStorage.setItem(storageKey(), JSON.stringify(snapshot));
+    return true;
+  } catch {
+    toast("No pude guardar en este navegador. Exportá un backup antes de continuar.", "warn");
+    return false;
+  }
 }
 
 function legacyStore() {
@@ -130,6 +179,10 @@ function legacyStore() {
     const raw = localStorage.getItem(LEGACY_STORAGE_KEY);
     return raw ? normalizeStore(JSON.parse(raw)) : null;
   } catch { return null; }
+}
+
+function hasLocalSnapshot() {
+  try { return Boolean(localStorage.getItem(storageKey())); } catch { return false; }
 }
 
 function loadStore({ allowLegacy = false } = {}) {
@@ -153,16 +206,18 @@ function setSyncStatus(status, label = "") {
 
 function saveStore(message = "Guardado", { sync = true } = {}) {
   store.updatedAt = new Date().toISOString();
-  try {
-    localStorage.setItem(storageKey(), JSON.stringify(store));
-  } catch {
-    toast("No pude guardar en este navegador. Exportá un backup antes de continuar.", "warn");
-  }
+  persistLocalSnapshot(store);
   if (authSession?.mode === "cloud" && sync) scheduleCloudSync();
   else setSyncStatus("local");
   renderCurrentRoute();
   updateSignalBadge();
   if (message) toast(message);
+}
+
+function handleCloudConflict(error, { quiet = false } = {}) {
+  console.error("ORBITA cloud conflict", error);
+  setSyncStatus("error", "CONFLICTO");
+  if (!quiet) toast("Hay cambios en otro dispositivo. ORBITA no los pisó. Exportá un backup y recargá para resolver.", "warn");
 }
 
 function scheduleCloudSync() {
@@ -172,9 +227,12 @@ function scheduleCloudSync() {
     try {
       const session = authSession;
       if (!session?.user?.id) return;
-      await saveCloudWorkspace(session.user.id, store);
+      const result = await saveCloudWorkspace(session.user.id, store, cloudRevision);
+      cloudRevision = result.revision;
+      writeSyncMeta(result);
       setSyncStatus("synced");
     } catch (error) {
+      if (error instanceof CloudConflictError) return handleCloudConflict(error);
       console.error("ORBITA cloud sync", error);
       setSyncStatus("error");
       toast("Tus cambios quedaron guardados localmente, pero no pude sincronizar la nube.", "warn");
@@ -190,11 +248,14 @@ async function syncNow({ quiet = false } = {}) {
   }
   try {
     setSyncStatus("syncing");
-    await saveCloudWorkspace(authSession.user.id, store);
+    const result = await saveCloudWorkspace(authSession.user.id, store, cloudRevision);
+    cloudRevision = result.revision;
+    writeSyncMeta(result);
     setSyncStatus("synced");
     if (!quiet) toast("Espacio sincronizado");
     return true;
   } catch (error) {
+    if (error instanceof CloudConflictError) { handleCloudConflict(error, { quiet }); return false; }
     console.error(error);
     setSyncStatus("error");
     if (!quiet) toast("No pude sincronizar. Tus datos locales siguen a salvo.", "warn");
@@ -308,7 +369,7 @@ function dataRelations(){return `<section class="data-panel"><div class="section
 function dataConnections(){const tags=topTags(8),opps=store.opportunities.filter(o=>o.stage!=="Cerrada").sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt)),counts=Object.fromEntries(["Cercano","Estratégico","Activo","Nuevo"].map(c=>[c,store.people.filter(p=>p.circle===c).length]));return `<div class="data-bottom two-col"><section class="data-panel"><span class="eyebrow">CONEXIONES</span><h2>Mapa por intención</h2><p class="muted-copy">La red se organiza por círculos definidos por vos; ORBITA no puntúa el valor humano.</p><div class="dist-wrap"><div class="donut-holder"><div class="donut" style="${donutBackground(counts)}"></div><div class="donut-center"><strong>${store.people.length}</strong><span>NODOS</span></div></div><div class="dist-legend">${["Cercano","Estratégico","Activo","Nuevo"].map((c,i)=>`<div><i style="background:${["#dcff00","#2747ff","#62b36d","#6d685f"][i]}"></i><span>${c}</span><strong>${store.people.filter(p=>p.circle===c).length}</strong></div>`).join("")}</div></div><button class="btn btn-small" data-route="network">Abrir mapa de red</button></section><section class="data-panel"><div class="section-head"><div><span class="eyebrow">OPORTUNIDADES</span><h2>Posibilidades abiertas</h2></div><button class="text-btn" data-action="capture-kind" data-kind="opportunity">+ Nueva</button></div><div class="opportunity-list compact">${opps.map(o=>{const p=personById(store,o.personId);return `<button data-action="edit-opportunity" data-id="${esc(o.id)}"><div><strong>${esc(o.title)}</strong><span>${esc(p?.name||"")} · ${esc(o.notes||"Sin notas")}</span></div><span class="stage-pill">${esc(o.stage)}</span></button>`}).join("")||`<p class="muted-copy">Todavía no registraste oportunidades.</p>`}</div><div class="topics-block"><span class="eyebrow">TEMAS DE LA RED</span><div class="topic-chips">${tags.map(t=>`<span class="topic-chip">${esc(t.name)} · ${t.count}</span>`).join("")||`<span class="muted-copy">Todavía no hay tags.</span>`}</div></div></section></div>`}
 function dataActivity(){return `<section class="data-panel"><div class="section-head"><div><span class="eyebrow">ACTIVIDAD</span><h2>Historial manual</h2></div><button class="btn btn-small" data-action="capture-kind" data-kind="interaction">Registrar</button></div><div style="margin-top:10px">${activityRows(20)||`<p class="muted-copy">Sin actividad registrada.</p>`}</div></section>`}
 function dataFiles(){return `<div class="data-bottom" style="grid-template-columns:1fr 1fr"><section class="data-panel"><span class="eyebrow">EXPORTAR</span><h2>Descargar información</h2><div class="export-list"><button data-action="export-json"><span class="export-icon">${icon("download")}</span><div><strong>Backup completo</strong><span>JSON reimportable</span></div>${icon("arrow",14)}</button><button data-action="export-csv"><span class="export-icon">${icon("download")}</span><div><strong>Personas</strong><span>CSV para Excel / Sheets</span></div>${icon("arrow",14)}</button><button data-action="export-report"><span class="export-icon">${icon("download")}</span><div><strong>Informe de red</strong><span>Markdown de lectura humana</span></div>${icon("arrow",14)}</button></div></section><section class="data-panel"><span class="eyebrow">IMPORTAR</span><h2>Traer información</h2><div class="export-list"><button data-action="import-json"><span class="export-icon">${icon("upload")}</span><div><strong>Backup ORBITA</strong><span>Reemplaza el estado actual tras confirmar</span></div>${icon("arrow",14)}</button><button data-action="import-csv"><span class="export-icon">${icon("upload")}</span><div><strong>Contactos CSV</strong><span>Agrega personas a tu red</span></div>${icon("arrow",14)}</button></div></section></div>`}
-function dataSettings(){const audit=auditStore(store),bytes=audit.sizeBytes,email=authSession?.user?.email||"—",cloud=authSession?.mode==="cloud";return `<div class="settings-stack"><div class="data-bottom" style="grid-template-columns:1fr 1fr"><section class="data-panel"><div class="section-head"><div><span class="eyebrow">PERFIL</span><h2>Tu espacio</h2></div><button class="text-btn" data-action="edit-profile">Editar</button></div><dl class="profile-dl"><div><dt>Nombre</dt><dd>${esc(store.profile.name)}</dd></div><div><dt>Rol</dt><dd>${esc(store.profile.role)}</dd></div><div><dt>Foco</dt><dd>${esc(store.profile.focus)}</dd></div><div><dt>Almacenamiento</dt><dd>${(bytes/1024).toFixed(1)} KB</dd></div></dl></section><section class="data-panel account-panel"><div class="section-head"><div><span class="eyebrow">CUENTA Y SEGURIDAD</span><h2>${cloud?"Cuenta cloud":"Modo local"}</h2></div><span class="account-state ${cloud?"cloud":"local"}">${cloud?icon("cloud",14):icon("database",14)} ${cloud?"SYNC ACTIVO":"SOLO NAVEGADOR"}</span></div><dl class="profile-dl"><div><dt>Email</dt><dd>${esc(email)}</dd></div><div><dt>Sesión</dt><dd>${cloud?"Supabase Auth":"Desarrollo local"}</dd></div><div><dt>Estado</dt><dd>${esc(syncStatus)}</dd></div></dl><div class="account-actions">${cloud?`<button class="btn btn-primary" data-action="sync-now">${icon("cloud")} Sincronizar ahora</button>`:""}<button class="btn btn-ghost" data-action="start-onboarding">Repetir onboarding</button><button class="btn btn-ghost" data-action="sign-out">${icon("logout")} Salir</button></div></section></div><div class="data-bottom" style="grid-template-columns:1fr 1fr"><section class="data-panel audit-preview"><div class="section-head"><div><span class="eyebrow">SALUD DEL WORKSPACE</span><h2>${audit.ok?"Todo consistente":"Requiere atención"}</h2></div><span class="audit-badge ${audit.ok?"good":"risk"}">${audit.errors} ERR · ${audit.warnings} AVISOS</span></div><p class="muted-copy">Revisa referencias huérfanas, IDs, fechas y tamaño del workspace.</p><button class="btn btn-ghost" data-action="open-audit">${icon("shield")} Ejecutar auditoría</button></section><section class="danger-card"><span class="eyebrow">MANTENIMIENTO</span><h2>Reiniciar datos</h2><p class="muted-copy">Hacé un backup antes. Estas acciones reemplazan el estado guardado y, si usás cloud, se sincronizan.</p><div class="danger-actions"><button class="btn btn-ghost" data-action="reset-demo">${icon("refresh")} Restaurar demo</button><button class="btn btn-danger" data-action="erase-all">${icon("trash")} Empezar vacío</button></div></section></div></div>`}
+function dataSettings(){const audit=auditStore(store),bytes=audit.sizeBytes,email=authSession?.user?.email||"—",cloud=authSession?.mode==="cloud";return `<div class="settings-stack"><div class="data-bottom" style="grid-template-columns:1fr 1fr"><section class="data-panel"><div class="section-head"><div><span class="eyebrow">PERFIL</span><h2>Tu espacio</h2></div><button class="text-btn" data-action="edit-profile">Editar</button></div><dl class="profile-dl"><div><dt>Nombre</dt><dd>${esc(store.profile.name)}</dd></div><div><dt>Rol</dt><dd>${esc(store.profile.role)}</dd></div><div><dt>Foco</dt><dd>${esc(store.profile.focus)}</dd></div><div><dt>Almacenamiento</dt><dd>${(bytes/1024).toFixed(1)} KB</dd></div></dl></section><section class="data-panel account-panel"><div class="section-head"><div><span class="eyebrow">CUENTA Y SEGURIDAD</span><h2>${cloud?"Cuenta cloud":"Modo local"}</h2></div><span class="account-state ${cloud?"cloud":"local"}">${cloud?icon("cloud",14):icon("database",14)} ${cloud?"SYNC ACTIVO":"SOLO NAVEGADOR"}</span></div><dl class="profile-dl"><div><dt>Email</dt><dd>${esc(email)}</dd></div><div><dt>Sesión</dt><dd>${cloud?"Supabase Auth":"Desarrollo local"}</dd></div><div><dt>Estado</dt><dd>${esc(syncStatus)}</dd></div></dl><div class="account-actions">${cloud?`<button class="btn btn-primary" data-action="sync-now">${icon("cloud")} Sincronizar ahora</button>`:""}<button class="btn btn-ghost" data-action="start-onboarding">Repetir onboarding</button><button class="btn btn-ghost" data-action="sign-out">${icon("logout")} Salir</button></div></section></div><div class="data-bottom" style="grid-template-columns:1fr 1fr"><section class="data-panel audit-preview"><div class="section-head"><div><span class="eyebrow">SALUD DEL WORKSPACE</span><h2>${audit.ok?"Todo consistente":"Requiere atención"}</h2></div><span class="audit-badge ${audit.ok?"good":"risk"}">${audit.errors} ERR · ${audit.warnings} AVISOS</span></div><p class="muted-copy">Revisa referencias huérfanas, IDs, fechas y tamaño del workspace.</p><button class="btn btn-ghost" data-action="open-audit">${icon("shield")} Ejecutar auditoría</button></section><section class="danger-card"><span class="eyebrow">MANTENIMIENTO</span><h2>Reiniciar datos</h2><p class="muted-copy">Hacé un backup antes. Estas acciones reemplazan el estado guardado y, si usás cloud, se sincronizan.</p><div class="danger-actions"><button class="btn btn-ghost" data-action="reset-demo">${icon("refresh")} Restaurar demo</button><button class="btn btn-danger" data-action="erase-all">${icon("trash")} Empezar vacío</button>${cloud?`<button class="btn btn-danger" data-action="delete-account">${icon("shield")} Eliminar cuenta cloud</button>`:""}</div></section></div></div>`}
 function dataView(){const tab=ui.dataTab,content=tab==="summary"?dataSummary():tab==="relations"?dataRelations():tab==="connections"?dataConnections():tab==="activity"?dataActivity():tab==="files"?dataFiles():dataSettings();return `${pageHead("05","DATOS","Información que impulsa decisiones",`<button class="btn btn-primary" data-action="export-report">${icon("download")} Exportar informe</button>`)}<div class="data-layout"><aside class="data-nav">${[["summary","database","Resumen"],["relations","people","Relaciones"],["connections","network","Conexiones"],["activity","note","Actividad"],["files","archive","Archivos"],["settings","refresh","Configuración"]].map(([id,ic,label])=>`<button class="${tab===id?"active":""}" data-action="data-tab" data-value="${id}">${icon(ic,14)} ${label}</button>`).join("")}</aside><section class="data-content">${content}</section></div>`}
 
 function openPersonDrawer(personId) {
@@ -637,11 +698,11 @@ function showAuth(view = "login", message = "") {
   if (!configured) {
     form = `<div class="auth-notice"><strong>AUTH CLOUD NO CONFIGURADO</strong><p>La interfaz está lista para Supabase Auth, pero esta build no recibió <code>ORBITA_SUPABASE_URL</code> y <code>ORBITA_SUPABASE_PUBLISHABLE_KEY</code>. Podés entrar en modo local para probar todo el producto.</p></div><button class="auth-primary" data-action="auth-local">ENTRAR EN MODO LOCAL →</button><p class="auth-footnote">Modo local = datos solamente en este navegador. No es autenticación multiusuario.</p>`;
   } else if (view === "signup") {
-    form = `<form id="auth-signup-form" class="auth-form"><label><span>NOMBRE</span><input name="name" autocomplete="name" placeholder="Iván" /></label><label><span>EMAIL</span><input name="email" type="email" autocomplete="email" required placeholder="vos@empresa.com" /></label><label><span>CONTRASEÑA</span><input name="password" type="password" autocomplete="new-password" minlength="8" required placeholder="Mínimo 8 caracteres" /></label><button class="auth-primary" type="submit">CREAR CUENTA →</button></form><button class="auth-link" data-action="auth-view" data-value="login">Ya tengo cuenta</button>`;
+    form = `<form id="auth-signup-form" class="auth-form"><label><span>NOMBRE</span><input name="name" autocomplete="name" placeholder="Iván" /></label><label><span>EMAIL</span><input name="email" type="email" autocomplete="email" required placeholder="vos@empresa.com" /></label><label><span>CONTRASEÑA</span><input name="password" type="password" autocomplete="new-password" minlength="12" required placeholder="12+ caracteres" /><small>12+ caracteres · mayúscula · minúscula · número · símbolo</small></label><button class="auth-primary" type="submit">CREAR CUENTA →</button></form><button class="auth-link" data-action="auth-view" data-value="login">Ya tengo cuenta</button>`;
   } else if (view === "recover") {
     form = `<form id="auth-recover-form" class="auth-form"><label><span>EMAIL</span><input name="email" type="email" autocomplete="email" required placeholder="vos@empresa.com" /></label><button class="auth-primary" type="submit">ENVIAR ENLACE →</button></form><button class="auth-link" data-action="auth-view" data-value="login">Volver al login</button>`;
   } else if (view === "password") {
-    form = `<form id="auth-password-form" class="auth-form"><label><span>NUEVA CONTRASEÑA</span><input name="password" type="password" autocomplete="new-password" minlength="8" required placeholder="Mínimo 8 caracteres" /></label><label><span>REPETIR CONTRASEÑA</span><input name="confirm" type="password" autocomplete="new-password" minlength="8" required /></label><button class="auth-primary" type="submit">ACTUALIZAR CONTRASEÑA →</button></form>`;
+    form = `<form id="auth-password-form" class="auth-form"><label><span>NUEVA CONTRASEÑA</span><input name="password" type="password" autocomplete="new-password" minlength="12" required placeholder="12+ caracteres" /><small>12+ caracteres · mayúscula · minúscula · número · símbolo</small></label><label><span>REPETIR CONTRASEÑA</span><input name="confirm" type="password" autocomplete="new-password" minlength="12" required /></label><button class="auth-primary" type="submit">ACTUALIZAR CONTRASEÑA →</button></form>`;
   } else {
     form = `<form id="auth-login-form" class="auth-form"><label><span>EMAIL</span><input name="email" type="email" autocomplete="email" required placeholder="vos@empresa.com" /></label><label><span>CONTRASEÑA</span><input name="password" type="password" autocomplete="current-password" required /></label><button class="auth-primary" type="submit">INGRESAR →</button></form><div class="auth-links"><button class="auth-link" data-action="auth-view" data-value="recover">Olvidé mi contraseña</button><button class="auth-link" data-action="auth-view" data-value="signup">Crear cuenta</button></div>`;
   }
@@ -698,6 +759,13 @@ function finishOnboarding(mode = "keep") {
   }
 }
 
+function openDeleteAccountModal() {
+  if (authSession?.mode !== "cloud") return toast("La eliminación de cuenta solo aplica a cuentas cloud.", "warn");
+  const email = authSession.user?.email || "tu cuenta";
+  modalContent.innerHTML = `<div class="modal-head"><div><span class="eyebrow">CUENTA Y PRIVACIDAD</span><h2>Eliminar cuenta definitivamente</h2><p>Esto elimina el usuario de Auth y, por cascada, su workspace cloud. No se puede deshacer.</p></div><button class="icon-btn" data-action="close-modal">${icon("close")}</button></div><form id="delete-account-form" class="entity-form"><div class="auth-notice"><strong>${esc(email)}</strong><p>Antes de continuar, descargá un backup si querés conservar tus datos. Tu sesión actual dejará de ser recuperable.</p></div><label class="form-field wide"><span>ESCRIBÍ ELIMINAR PARA CONFIRMAR</span><input name="confirm" autocomplete="off" required pattern="ELIMINAR" placeholder="ELIMINAR" /></label><div class="modal-actions"><button type="button" class="btn btn-ghost" data-action="close-modal">Cancelar</button><button class="btn btn-danger" type="submit">${icon("trash")} Eliminar cuenta y datos</button></div></form>`;
+  openModal();
+}
+
 function openHelp(topic = currentRoute()) {
   const guides = {
     today: ["HOY", "Tu centro de mando", "Acá aparecen reuniones próximas, compromisos y relaciones que necesitan atención. No es un feed: debería ayudarte a decidir qué hacer."],
@@ -727,25 +795,58 @@ async function enterApp(session, { recovery = false } = {}) {
   }
   hideAuth();
   if (authSession?.mode === "cloud" && authSession.user?.id) {
+    const hasLocal = hasLocalSnapshot();
     const local = loadStore();
+    const meta = readSyncMeta();
     try {
       const remote = await loadCloudWorkspace(authSession.user.id);
       if (remote?.workspace) {
+        cloudRevision = remote.revision;
         const remoteStore = normalizeStore(remote.workspace);
-        const localTime = Date.parse(local.updatedAt || 0) || 0;
-        const remoteTime = Date.parse(remote.updatedAt || remoteStore.updatedAt || 0) || 0;
-        store = remoteTime >= localTime ? remoteStore : local;
-        if (localTime > remoteTime) scheduleCloudSync(); else setSyncStatus("synced");
+        const localChangedSinceSync = Boolean(meta?.localUpdatedAt && local.updatedAt && meta.localUpdatedAt !== local.updatedAt);
+        const remoteAdvancedSinceSync = Boolean(meta?.revision && remote.revision > Number(meta.revision));
+
+        if (localChangedSinceSync && remoteAdvancedSinceSync) {
+          store = local;
+          setSyncStatus("error", "CONFLICTO");
+          toast("Detectamos cambios locales y remotos. ORBITA no sobrescribió ninguno automáticamente.", "warn");
+        } else if (localChangedSinceSync && !remoteAdvancedSinceSync) {
+          store = local;
+          scheduleCloudSync();
+        } else if (!meta) {
+          // A fresh browser has no trusted local snapshot. Never let normalizeStore()'s
+          // newly-created timestamp overwrite an existing cloud workspace.
+          if (!hasLocal) {
+            store = remoteStore;
+            persistLocalSnapshot(store);
+            writeSyncMeta(remote, store.updatedAt);
+            setSyncStatus("synced");
+          } else {
+            const localTime = Date.parse(local.updatedAt || 0) || 0;
+            const remoteTime = Date.parse(remote.updatedAt || remoteStore.updatedAt || 0) || 0;
+            store = localTime > remoteTime ? local : remoteStore;
+            if (localTime > remoteTime) scheduleCloudSync();
+            else { persistLocalSnapshot(store); writeSyncMeta(remote, store.updatedAt); setSyncStatus("synced"); }
+          }
+        } else {
+          store = remoteStore;
+          persistLocalSnapshot(store);
+          writeSyncMeta(remote, store.updatedAt);
+          setSyncStatus("synced");
+        }
       } else {
         store = local;
         setSyncStatus("syncing");
-        await saveCloudWorkspace(authSession.user.id, store);
+        const result = await saveCloudWorkspace(authSession.user.id, store, null);
+        cloudRevision = result.revision;
+        writeSyncMeta(result);
         setSyncStatus("synced");
       }
     } catch (error) {
       console.error("ORBITA cloud bootstrap", error);
       store = local;
-      setSyncStatus("error");
+      if (error instanceof CloudConflictError) handleCloudConflict(error);
+      else setSyncStatus("error");
     }
   } else {
     store = loadStore({ allowLegacy: true });
@@ -787,7 +888,8 @@ async function handleAction(target) {
   else if (action === "sync-now") await syncNow();
   else if (action === "open-audit") openAuditDrawer();
   else if (action === "repair-store") { if (confirm("¿Reparar el workspace? ORBITA normalizará datos y eliminará referencias huérfanas. Recomendamos descargar un backup antes.")) { store = repairStore(store); closeDrawer(); saveStore("Workspace reparado"); } }
-  else if (action === "sign-out") { if (authSession?.mode === "cloud") await syncNow({ quiet: true }); await signOut(); authSession = null; closeDrawer(); closeModal(); closeCommand(); showAuth("login"); }
+  else if (action === "sign-out") { if (authSession?.mode === "cloud") await syncNow({ quiet: true }); await signOut(); authSession = null; cloudRevision = null; closeDrawer(); closeModal(); closeCommand(); showAuth("login"); }
+  else if (action === "delete-account") openDeleteAccountModal();
   else if (action === "open-capture") openCapture();
   else if (action === "capture-kind") openEntityForm(el.dataset.kind, "", el.dataset.personId || ui.capturePersonId || "");
   else if (action === "capture-for-person") openCapture(id);
@@ -853,6 +955,8 @@ document.addEventListener("submit", async event => {
   if (form.id === "auth-signup-form") {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(form).entries());
+    const passwordError = passwordPolicyError(data.password);
+    if (passwordError) { showAuth("signup", passwordError); return; }
     const button = form.querySelector('button[type="submit"]'); if (button) button.disabled = true;
     try {
       const result = await signUp(String(data.email).trim(), String(data.password), String(data.name || "").trim());
@@ -871,9 +975,31 @@ document.addEventListener("submit", async event => {
   if (form.id === "auth-password-form") {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(form).entries());
+    const passwordError = passwordPolicyError(data.password);
+    if (passwordError) { showAuth("password", passwordError); return; }
     if (data.password !== data.confirm) { showAuth("password", "Las contraseñas no coinciden."); return; }
     try { await updatePassword(String(data.password)); authRecovery = false; await enterApp(authSession, { recovery: false }); toast("Contraseña actualizada"); }
     catch (error) { showAuth("password", error.message || "No pudimos actualizar la contraseña."); }
+    return;
+  }
+  if (form.id === "delete-account-form") {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(form).entries());
+    if (String(data.confirm || "") !== "ELIMINAR") { toast("Escribí ELIMINAR para confirmar.", "warn"); return; }
+    const button = form.querySelector('button[type="submit"]'); if (button) button.disabled = true;
+    try {
+      await deleteCloudAccount();
+      try { localStorage.removeItem(storageKey()); localStorage.removeItem(syncMetaKey()); } catch { /* best effort */ }
+      await signOut();
+      authSession = null;
+      cloudRevision = null;
+      store = normalizeStore({});
+      closeModal(); closeDrawer(); closeCommand();
+      showAuth("login", "Cuenta y workspace eliminados. Podés crear una cuenta nueva cuando quieras.");
+    } catch (error) {
+      if (button) button.disabled = false;
+      toast(error.message || "No pudimos eliminar la cuenta.", "warn");
+    }
     return;
   }
   if (form.id === "onboarding-profile-form") {

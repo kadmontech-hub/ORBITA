@@ -1,73 +1,26 @@
 # ORBITA — Relational Intelligence MVP V0.5
 
-ORBITA es un agente de inteligencia relacional orientado inicialmente a founders y emprendedores. Esta versión mantiene las cinco superficies canónicas del producto y agrega una capa seria de acceso, onboarding, ayuda, integridad de datos y sincronización cloud opcional.
+ORBITA es un agente de inteligencia relacional orientado inicialmente a founders y emprendedores. El producto sigue siendo **manual-first** mientras validamos qué contexto relacional produce valor recurrente.
 
-## Qué funciona hoy
+Este paquete corresponde a **V0.5.1**, un patch de seguridad/cloud sobre la generación V0.5.
 
-- 01 HOY — señales, próximos movimientos, cadencia y memoria relacional.
-- 02 PERSONAS — CRUD completo de relaciones, historial y contexto.
-- 03 RED — vista orbital basada en círculos definidos por el usuario.
-- 04 AGENDA — Día / Semana / Mes, reuniones, compromisos y Meeting Brief.
-- 05 DATOS — actividad, oportunidades, import/export, auditoría y configuración.
-- Captura manual global de personas, interacciones, compromisos, oportunidades y reuniones.
-- Edición y eliminación de los registros principales.
-- Búsqueda global con `Ctrl/Cmd + K`.
-- Importación CSV.
-- Exportación JSON, CSV y Markdown.
-- Auditoría y reparación del workspace.
-- Onboarding guiado.
-- Ayuda contextual.
-- Sesiones cloud con Supabase Auth cuando se configura.
-- Modo local explícito para desarrollo y evaluación sin backend.
-- Sincronización cloud opcional por usuario.
+## Producto actual
 
-## Ejecutar localmente
+- **01 HOY** — señales y próximos movimientos.
+- **02 PERSONAS** — relaciones, historial, contexto y CRUD completo.
+- **03 RED** — mapa/círculos relacionales.
+- **04 AGENDA** — Día / Semana / Mes + Meeting Brief.
+- **05 DATOS** — actividad, oportunidades, import/export, auditoría y configuración.
+- Captura manual global.
+- Búsqueda `Ctrl/Cmd + K`.
+- JSON / CSV / Markdown portability.
+- Onboarding y ayuda contextual.
+- Modo local explícito.
+- Supabase Auth + cloud sync cuando producción recibe la configuración.
 
-Requisito: Node.js 20–24.
+## Cloud baseline
 
-```bash
-npm run dev
-```
-
-Abrí `http://localhost:4173`.
-
-Sin configuración cloud, ORBITA muestra **Modo local**. Ese modo sirve para desarrollo y mantiene los datos en el navegador; no debe confundirse con autenticación multiusuario.
-
-## Validar
-
-```bash
-npm run validate
-```
-
-Ejecuta comprobaciones estructurales, cobertura de acciones de UI, tests de dominio, sintaxis JavaScript y build de producción.
-
-## Deploy en Vercel
-
-El repositorio incluye `vercel.json`.
-
-```text
-npm run build → dist/
-```
-
-Sin variables de entorno, el deploy funciona en modo local.
-
-### Activar login y sync cloud
-
-ORBITA V0.5 está preparada para Supabase. Ver `AUTH-SETUP.md`.
-
-Variables de Vercel:
-
-```text
-ORBITA_SUPABASE_URL
-ORBITA_SUPABASE_PUBLISHABLE_KEY
-ORBITA_APP_URL
-```
-
-Nunca coloques una secret key o `service_role` en variables expuestas al navegador.
-
-## Modelo de persistencia V0.5
-
-En cloud, cada usuario tiene un único registro `orbita_workspaces` con un workspace JSONB. Esta decisión es deliberada para el MVP: permite validar el producto sin normalizar prematuramente todo el dominio.
+El proyecto Supabase ORBITA ya está provisionado. La base usa:
 
 ```text
 Auth user
@@ -75,32 +28,64 @@ Auth user
 orbita_workspaces.user_id
    ↓
 workspace JSONB
+   + server revision
+   + server timestamps
 ```
 
-La tabla usa Row Level Security para aislar el workspace por `auth.uid()`.
+RLS + FORCE RLS aíslan cada usuario. Los writes cloud usan revisión optimista para evitar que un dispositivo obsoleto sobrescriba silenciosamente datos más recientes.
 
-A medida que existan uso real, volumen, queries y colaboración, el dominio puede migrarse a tablas normalizadas sin cambiar la experiencia de producto.
+La arquitectura JSONB es intencional para el MVP y puede normalizarse cuando uso real justifique el costo.
 
-## Estructura principal
+## Local
+
+Node compatible: 22–24. CI/deploy objetivo: Node 24.
+
+```bash
+npm run dev
+```
+
+Abrí `http://localhost:4173`.
+
+Sin variables cloud, ORBITA muestra **Modo local** y guarda solamente en el navegador.
+
+## Validación
+
+```bash
+npm run validate
+```
+
+Incluye checks de arquitectura/seguridad, cobertura de acciones UI, tests de dominio, sintaxis y build.
+
+## Vercel
 
 ```text
-index.html
-styles.css
-app.js
-core.js
-auth.js
-cloud.js
-config.js
-seed.js
-supabase/schema.sql
-build.mjs
-check.mjs
-tests.mjs
-vercel.json
+npm run build → dist/
 ```
 
-## Estado de seguridad
+Para activar cloud Auth en producción ver **`AUTH-SETUP.md`**. Variables públicas requeridas:
 
-La V0.5 incorpora CSP, bloqueo de framing, política de referrer, permisos restrictivos, RLS-ready, separación de publishable/secret keys, escape de contenido de usuario, sanitización de URLs, validación de imports y almacenamiento local scoped por usuario.
+```text
+ORBITA_SUPABASE_URL
+ORBITA_SUPABASE_PUBLISHABLE_KEY
+ORBITA_APP_URL
+```
 
-No es todavía una aplicación de seguridad crítica. Ver `SECURITY.md` y `AUDIT-REPORT-V0.5.md` para límites conocidos.
+Nunca agregues `sb_secret_*` o `service_role` al navegador.
+
+## Supabase source of truth
+
+- Fresh-install snapshot: `supabase/schema.sql`
+- Applied production history: `supabase/migrations/`
+- Privileged account deletion: `supabase/functions/delete-account/index.ts`
+
+No edites producción manualmente sin reflejar el cambio como migración.
+
+## Seguridad
+
+Ver:
+
+- `SECURITY.md`
+- `AUDIT-REPORT-V0.5.md`
+- `AUTH-SETUP.md`
+
+La V0.5 tiene una frontera explícita: las sesiones client-only todavía viven en localStorage. Antes de ingestión automática de datos especialmente sensibles o una expansión pública importante, ORBITA debe revisar/migrar a una arquitectura de sesión server-assisted/HttpOnly.

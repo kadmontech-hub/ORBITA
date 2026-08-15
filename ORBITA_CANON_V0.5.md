@@ -4,15 +4,15 @@ Status: **ACTIVE / HQ APPROVED DIRECTION**
 
 ## Definition
 
-ORBITA es un **agente de inteligencia relacional**. No se define como CRM, red social, gestor de leads ni automatizador de outreach.
+ORBITA es un **agente de inteligencia relacional**. No es un CRM, red social, gestor de leads ni automatizador de outreach.
 
 ## Usuario inicial
 
-Founders, emprendedores y operadores que manejan una red profesional activa y pierden contexto, seguimientos, compromisos u oportunidades entre conversaciones.
+Founders, emprendedores y operadores con una red profesional activa que pierden contexto, seguimientos, compromisos u oportunidades entre conversaciones.
 
 ## Wedge actual
 
-Networking profesional manual-first.
+**Networking profesional manual-first.**
 
 ## Tesis
 
@@ -36,15 +36,15 @@ REGISTRAR QUÉ PASÓ
 
 ## Superficies canónicas
 
-1. HOY — qué merece atención ahora.
-2. PERSONAS — historia y contexto de cada relación.
-3. RED — representación de círculos e intención.
-4. AGENDA — reuniones, compromisos y preparación.
-5. DATOS — portabilidad, actividad, oportunidades, cuenta y salud del workspace.
+1. **HOY** — qué merece atención ahora.
+2. **PERSONAS** — historia y contexto de cada relación.
+3. **RED** — representación de círculos e intención.
+4. **AGENDA** — reuniones, compromisos y preparación.
+5. **DATOS** — portabilidad, actividad, oportunidades, cuenta y salud del workspace.
 
-No agregar otra sección principal sin demostrar que no puede vivir claramente dentro de estas cinco.
+No agregar una sexta superficie principal sin demostrar que el problema no puede resolverse claramente dentro de estas cinco.
 
-## Entrada de datos actual
+## Entrada actual
 
 Manual-first:
 
@@ -56,7 +56,7 @@ Manual-first:
 - CSV de contactos;
 - JSON de backup.
 
-Integraciones automáticas se deciden después de observar qué información los usuarios realmente necesitan.
+Integraciones automáticas se deciden después de observar qué información los usuarios realmente consideran valiosa.
 
 ## Principios relacionales
 
@@ -66,18 +66,29 @@ Integraciones automáticas se deciden después de observar qué información los
 - Hecho e inferencia deben permanecer diferenciados.
 - Frecuencia no equivale a calidad humana.
 - Automatización no debe degradar autenticidad.
-- Privacidad y portabilidad forman parte del producto.
+- Privacidad, portabilidad y corrección forman parte del producto.
 
-## Decisión de auth/persistencia V0.5
+## Auth / persistencia V0.5
 
-- Auth cloud candidata y soportada: Supabase Auth.
+- Backend/Auth actual: Supabase.
+- Región actual: São Paulo para la beta inicial.
 - Persistencia MVP: un workspace JSONB por `auth.users.id`.
-- Aislamiento: RLS por usuario.
+- Aislamiento: RLS + FORCE RLS por propietario.
 - Cache: `localStorage` scoped por usuario.
-- Sin Supabase configurado: Modo local explícito, no auth simulada.
-- Sync: last-write-wins mediante `updatedAt` mientras el producto es single-user.
+- Sin cloud config: Modo local explícito, nunca auth simulada.
+- Publishable key puede existir en browser; secret/service credentials nunca.
+- Metadatos de integridad (`revision`, timestamps, payload schema) son server-controlled.
+- Sync usa **optimistic concurrency**. Un dispositivo con revisión obsoleta no puede pisar silenciosamente un cambio más nuevo.
+- Conflictos se detienen y se exponen al usuario; no se hace merge destructivo automático.
+- Eliminación de cuenta es una operación privilegiada server-side y borra el workspace por cascada.
 
-Esta arquitectura es MVP, no una decisión irreversible de largo plazo.
+Esta arquitectura es una decisión MVP deliberadamente migrable, no un compromiso irreversible de largo plazo.
+
+## Seguridad como gate de producto
+
+Antes de ingestión automática de fuentes especialmente sensibles o una expansión pública significativa, ORBITA debe revisar la arquitectura de sesión client-only y migrar a una estrategia server-assisted/HttpOnly cuando corresponda.
+
+No se agrega una integración porque sea técnicamente posible: antes debe existir consentimiento, minimización, retención, trazabilidad y un modelo claro de confianza.
 
 ## No objetivos actuales
 
@@ -92,11 +103,11 @@ Esta arquitectura es MVP, no una decisión irreversible de largo plazo.
 
 ## Gate siguiente
 
-Antes de sumar infraestructura importante, validar:
+Antes de sumar otra gran capa:
 
-1. activación de onboarding;
-2. capacidad de cargar las primeras relaciones;
-3. retorno al producto;
-4. utilidad de señales y meeting brief;
-5. qué datos manuales se cargan de verdad;
-6. qué input merece automatizarse primero.
+1. activar Auth cloud real en producción;
+2. validar aislamiento con dos usuarios;
+3. validar onboarding y primeras relaciones;
+4. observar retorno al producto;
+5. validar utilidad de señales y Meeting Brief;
+6. descubrir qué input manual merece automatizarse primero.

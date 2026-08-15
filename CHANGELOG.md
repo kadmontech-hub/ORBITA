@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.1 — Security & cloud hardening
+
+> Sigue siendo la generación de producto V0.5. Este release endurece infraestructura y confiabilidad sin ampliar el scope funcional principal.
+
+- Provisioned dedicated ORBITA Supabase project in São Paulo.
+- Applied RLS + FORCE RLS and revoked anonymous table access.
+- Added explicit rejection of anonymous Auth users in workspace policies.
+- Added least-privilege column grants.
+- Added server-controlled timestamps, payload schema version and monotonic revision.
+- Replaced silent last-write-wins cloud updates with optimistic concurrency conflict detection.
+- Fixed a fresh-browser data-loss edge case where an empty normalized cache could appear newer than an existing cloud workspace.
+- Added authenticated `delete-account` Edge Function; privileged Auth deletion stays server-side.
+- Added client + documented server password baseline (12+, lower/upper/number/symbol).
+- Restricted CSP `connect-src` to the exact ORBITA Supabase project.
+- Added stronger privacy/cross-origin response headers and no-store runtime config.
+- Versioned the real Supabase migration history in the repository.
+- Expanded security documentation and production activation checklist.
+
 ## 0.5.0 — Auth, onboarding & audit
 
 - Added optional Supabase Auth: signup, login, recovery, password update, logout and refresh.

@@ -8,5 +8,5 @@ export function cloudConfigured() {
   const url = runtimeConfig.supabaseUrl;
   const key = runtimeConfig.supabasePublishableKey;
   return /^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(url) &&
-    (key.startsWith("sb_publishable_") || key.startsWith("eyJ"));
+    key.startsWith("sb_publishable_");
 }

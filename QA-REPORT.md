@@ -1,106 +1,107 @@
-# ORBITA — QA Report V0.5
+# ORBITA — QA Report V0.5.1
 
-## Resultado automático
+## Objetivo
 
-Comando:
+Validar que el patch de seguridad mantiene el producto V0.5 funcional y que el source code coincide con la infraestructura real provisionada.
+
+## Validación local automatizada
+
+Comando canónico:
 
 ```bash
 npm run validate
 ```
 
-Último resultado:
+Cubre:
 
-- 60+ assertions/checks estructurales y documentales: PASS
-- 46 acciones de UI detectadas con handler: PASS
-- 12 tests de dominio: PASS
-- sintaxis JavaScript: PASS
-- build de producción: PASS
+- archivos y documentación requeridos;
+- cinco rutas canónicas;
+- acciones UI declaradas vs handlers;
+- sintaxis JavaScript;
+- tests de dominio;
+- build de producción;
+- RLS/FORCE RLS en schema source;
+- least-privilege grants;
+- optimistic concurrency en cloud client;
+- delete-account UI/client/source function;
+- password baseline;
+- CSP exacta;
+- detección de secretos en browser source.
 
-> El contador exacto del script `check.mjs` es la referencia automática; este reporte describe además validaciones fuera de ese comando.
 
-## Tests de dominio incluidos
+## Browser regression harness
 
-- schema V3 y perfil
-- fechas date-only
-- cadencia relacional
-- señales por compromiso/reunión
-- Meeting Brief factual
-- export CSV
-- informe Markdown
-- empty store
-- import CSV español con comillas/comas
-- seed con 16 personas
-- detección de registros huérfanos
-- reparación de registros huérfanos
+El runtime administrado bloquea navegación directa a localhost/URLs externas desde Chromium. Para probar la interfaz igualmente, se ejecutó un harness aislado sobre `about:blank` que carga **el mismo HTML/CSS/JS actual**, reescribe solamente los imports de módulos a `data:` URLs y reemplaza `localStorage` por un store in-memory para el entorno opaco de test. No reemplaza lógica de producto.
 
-## Build / deploy
+Resultado 0.5.1:
 
-- Build sin env vars: PASS (Modo local)
-- Inyección de `ORBITA_SUPABASE_URL`: PASS
-- Inyección de publishable key: PASS
-- Inyección de `ORBITA_APP_URL`: PASS
-- Fallback de placeholders cuando no hay cloud config: PASS
-- HTTP smoke de `index.html`, `app.js`, `auth.js`, `cloud.js`, `core.js`, `config.js` y asset SVG: PASS
-- Check anti `sb_secret_` / `service_role` en browser source: PASS
+- auth gate local: PASS
+- onboarding completo: PASS
+- 5 rutas canónicas: PASS
+- creación de persona: PASS
+- Command Palette: PASS
+- Agenda Día/Semana/Mes: PASS
+- ayuda contextual: PASS
+- responsive 1440/1024/390: PASS
+- overflow de página: 0
+- console errors: 0
+- page/runtime errors: 0
 
-## Browser interaction harness
+HTTP smoke local de 8 assets críticos: PASS.
 
-El Chromium administrado de este runtime bloquea por política la navegación directa a `localhost`, IPs privadas y `file://`. Para no declarar falsamente que el browser no pudo probarse, se construyó un harness de QA que carga el mismo HTML/CSS/JS en un documento `about:blank` mediante Chrome DevTools Protocol y reemplaza solamente `localStorage` por una implementación in-memory. Esto permite probar la UI, eventos, routing, formularios y responsive sin falsear un backend cloud.
+## Supabase real
 
-Resultado:
+Validado sobre el proyecto ORBITA:
 
-**42/42 escenarios de navegador: PASS**
+- proyecto ACTIVE_HEALTHY;
+- tabla `public.orbita_workspaces` creada;
+- FK a `auth.users`;
+- RLS enabled;
+- FORCE RLS enabled;
+- `anon` sin SELECT/INSERT;
+- 4 políticas por propietario;
+- Security Advisor: 0 findings;
+- Performance Advisor: 0 findings;
+- Edge Function `delete-account`: ACTIVE + JWT verification.
 
-Cobertura:
+## Regression corregida durante esta auditoría
 
-- auth gate local / app lock
-- entrada explícita a Modo local
-- onboarding 4 etapas
-- persistencia de perfil al cargar demo
-- rutas Hoy / Personas / Red / Agenda / Datos
-- ayuda contextual
-- Configuración y auditoría
-- creación de persona
-- apertura de perfil
-- creación de interacción
-- Agenda Día / Semana / Mes
-- Command Palette
-- semántica de métricas factuales
-- responsive 1440 / 1024 / 390 sin overflow de página
-- logout y reentrada local con workspace conservado
-- onboarding no repetido después de completar
-- 0 runtime exceptions
-- 0 console errors
+Un navegador completamente nuevo no tenía snapshot local, pero `normalizeStore({})` generaba un `updatedAt` actual. En el branch sin sync metadata, ese store vacío podía ser considerado más nuevo que cloud.
 
-### Qué NO valida ese harness
+La V0.5.1 comprueba primero si existe un snapshot local real; si no existe, el workspace cloud es autoritativo.
 
-- requests reales a Supabase;
-- emails de confirmación/recovery;
-- RLS real entre dos usuarios;
-- refresh token contra un backend;
-- comportamiento de red/offline real.
+## E2E cloud pendiente
 
-Eso requiere un proyecto Supabase staging configurado.
+No se declara PASS todavía para:
 
-## Auditoría semántica
+1. signup real + email confirmation;
+2. login/logout + refresh real;
+3. password recovery redirect;
+4. dos usuarios intentando acceder a datos ajenos vía API;
+5. dos dispositivos provocando conflicto de revisión;
+6. account deletion con usuario descartable;
+7. offline/retry en red real.
 
-Se corrigieron métricas engañosas o ambiguas:
+Estos tests requieren que Vercel tenga las variables públicas y que Auth Site/Redirect URL esté configurado.
 
-- Pulso = porcentaje observable de relaciones dentro de cadencia.
-- Eliminada estimación de “horas recuperables”.
-- Donut de distribución ahora se calcula desde los círculos reales, no desde porcentajes visuales fijos.
-- “Comunidades” → “Organizaciones”.
-- “Conexiones fuertes” → “Relaciones clave”.
-- “Conectados” → “En tu red”.
+## Release gate
 
-## QA pendiente cuando exista Supabase staging
+El patch 0.5.1 puede desplegarse; **la apertura a beta externa queda condicionada al E2E cloud y a los controles manuales de `AUTH-SETUP.md`.**
 
-1. Signup con confirmación.
-2. Login/logout real.
-3. Refresh token.
-4. Recover password redirect.
-5. RLS entre dos usuarios distintos.
-6. Sync en dos dispositivos.
-7. Error offline y recuperación.
-8. Redirect URLs de previews/production.
-9. Rate-limit/anti-abuse behavior.
+## Infraestructura real — aislamiento multiusuario
+
+Prueba RLS transaccional en Supabase ORBITA (`tbxrglthrieafejxjecm`): **PASS**.
+
+- owner A → own workspace: visible
+- owner B → workspace A: invisible
+- owner B → update workspace A: 0 rows
+- owner B → own workspace: visible
+- owner A → workspace B: invisible
+- test rolled back completely
+
+Security Advisor: **0 findings**.  
+Performance Advisor: **0 findings**.
+
+### Observación Realtime
+
+El proyecto nuevo presenta logs internos de provisioning de Realtime (`realtime.subscription` ausente / database supervisor no encontrado). ORBITA V0.5 no usa Realtime y su flujo Auth/Data API no depende de ese servicio. No se modificará manualmente el schema administrado `realtime`; monitorear y escalar a Supabase si persiste antes de habilitar esa capacidad.

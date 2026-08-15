@@ -1,0 +1,305 @@
+export const SCHEMA_VERSION = 2;
+
+export function deepClone(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+export function makeId(prefix = "id") {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${prefix}_${Date.now().toString(36)}_${rand}`;
+}
+
+export function toDate(value) {
+  if (!value) return null;
+  const normalized = /^\d{4}-\d{2}-\d{2}$/.test(String(value)) ? `${value}T12:00:00` : value;
+  const d = new Date(normalized);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+export function startOfDay(value = new Date()) {
+  const d = value instanceof Date ? new Date(value) : new Date(value);
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+
+export function daysBetween(a, b) {
+  const one = startOfDay(a);
+  const two = startOfDay(b);
+  return Math.round((two - one) / 86400000);
+}
+
+export function normalizeStore(input) {
+  const source = input && typeof input === "object" ? input : {};
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    profile: {
+      name: source.profile?.name || "Mi espacio",
+      role: source.profile?.role || "Founder",
+      focus: source.profile?.focus || "Networking profesional"
+    },
+    people: Array.isArray(source.people) ? source.people.map(p => ({
+      id: p.id || makeId("p"),
+      name: p.name || "Sin nombre",
+      role: p.role || "",
+      company: p.company || "",
+      city: p.city || "",
+      email: p.email || "",
+      phone: p.phone || "",
+      linkedin: p.linkedin || "",
+      circle: ["Cercano", "Estratégico", "Activo", "Nuevo"].includes(p.circle) ? p.circle : "Activo",
+      cadenceDays: Math.max(1, Number(p.cadenceDays || 30)),
+      nextFollowUp: p.nextFollowUp || "",
+      relation: p.relation || "",
+      notes: p.notes || "",
+      tags: Array.isArray(p.tags) ? p.tags.filter(Boolean) : [],
+      createdAt: p.createdAt || new Date().toISOString()
+    })) : [],
+    interactions: Array.isArray(source.interactions) ? source.interactions.map(i => ({
+      id: i.id || makeId("i"),
+      personId: i.personId || "",
+      date: i.date || new Date().toISOString(),
+      type: i.type || "Nota",
+      title: i.title || "Interacción",
+      notes: i.notes || "",
+      source: "manual"
+    })) : [],
+    commitments: Array.isArray(source.commitments) ? source.commitments.map(c => ({
+      id: c.id || makeId("c"),
+      personId: c.personId || "",
+      title: c.title || "Compromiso",
+      dueDate: c.dueDate || "",
+      status: c.status === "done" ? "done" : "open",
+      createdAt: c.createdAt || new Date().toISOString()
+    })) : [],
+    opportunities: Array.isArray(source.opportunities) ? source.opportunities.map(o => ({
+      id: o.id || makeId("o"),
+      personId: o.personId || "",
+      title: o.title || "Oportunidad",
+      stage: ["Idea", "Explorando", "Activa", "Cerrada"].includes(o.stage) ? o.stage : "Idea",
+      notes: o.notes || "",
+      createdAt: o.createdAt || new Date().toISOString()
+    })) : [],
+    meetings: Array.isArray(source.meetings) ? source.meetings.map(m => ({
+      id: m.id || makeId("m"),
+      personId: m.personId || "",
+      title: m.title || "Reunión",
+      start: m.start || new Date().toISOString(),
+      durationMin: Math.max(5, Number(m.durationMin || 30)),
+      notes: m.notes || "",
+      status: m.status === "done" ? "done" : "upcoming"
+    })) : [],
+    updatedAt: source.updatedAt || new Date().toISOString()
+  };
+}
+
+export function personById(store, personId) {
+  return store.people.find(p => p.id === personId) || null;
+}
+
+export function interactionsFor(store, personId) {
+  return store.interactions
+    .filter(i => i.personId === personId)
+    .sort((a, b) => new Date(b.date) - new Date(a.date));
+}
+
+export function lastInteraction(store, personId) {
+  return interactionsFor(store, personId)[0] || null;
+}
+
+export function relationshipState(store, person, now = new Date()) {
+  const last = lastInteraction(store, person.id);
+  if (!last) return { label: "Sin historial", tone: "neutral", days: null };
+  const elapsed = Math.max(0, daysBetween(last.date, now));
+  const cadence = Math.max(1, Number(person.cadenceDays || 30));
+  if (elapsed <= Math.max(3, Math.round(cadence * 0.5))) return { label: "Al día", tone: "good", days: elapsed };
+  if (elapsed <= cadence) return { label: "A tiempo", tone: "neutral", days: elapsed };
+  if (elapsed <= cadence * 1.5) return { label: "Por retomar", tone: "warn", days: elapsed };
+  return { label: "Enfriándose", tone: "risk", days: elapsed };
+}
+
+export function openCommitmentsFor(store, personId) {
+  return store.commitments.filter(c => c.personId === personId && c.status !== "done");
+}
+
+export function opportunitiesFor(store, personId) {
+  return store.opportunities.filter(o => o.personId === personId && o.stage !== "Cerrada");
+}
+
+export function upcomingMeetings(store, now = new Date()) {
+  return store.meetings
+    .filter(m => m.status !== "done" && toDate(m.start) && toDate(m.start) >= now)
+    .sort((a, b) => new Date(a.start) - new Date(b.start));
+}
+
+export function computeSignals(store, now = new Date()) {
+  const signals = [];
+  const today = startOfDay(now);
+
+  for (const commitment of store.commitments) {
+    if (commitment.status === "done" || !commitment.dueDate) continue;
+    const due = startOfDay(commitment.dueDate);
+    const delta = daysBetween(today, due);
+    if (delta < 0) {
+      signals.push({
+        id: `commitment:${commitment.id}`,
+        type: "commitment",
+        priority: 100 + Math.min(30, Math.abs(delta)),
+        tone: "risk",
+        title: "Compromiso vencido",
+        body: commitment.title,
+        personId: commitment.personId,
+        entityId: commitment.id,
+        meta: `${Math.abs(delta)} día${Math.abs(delta) === 1 ? "" : "s"} de atraso`
+      });
+    } else if (delta <= 2) {
+      signals.push({
+        id: `commitment:${commitment.id}`,
+        type: "commitment",
+        priority: 86 - delta,
+        tone: "warn",
+        title: delta === 0 ? "Compromiso para hoy" : "Compromiso próximo",
+        body: commitment.title,
+        personId: commitment.personId,
+        entityId: commitment.id,
+        meta: delta === 0 ? "Hoy" : `En ${delta} día${delta === 1 ? "" : "s"}`
+      });
+    }
+  }
+
+  for (const person of store.people) {
+    const rel = relationshipState(store, person, now);
+    if (rel.tone === "risk" || rel.tone === "warn") {
+      signals.push({
+        id: `relationship:${person.id}`,
+        type: "relationship",
+        priority: rel.tone === "risk" ? 76 : 56,
+        tone: rel.tone,
+        title: rel.label,
+        body: rel.days == null ? "Todavía no registraste interacciones." : `Pasaron ${rel.days} días desde el último registro. Tu cadencia objetivo es ${person.cadenceDays} días.`,
+        personId: person.id,
+        entityId: person.id,
+        meta: person.circle
+      });
+    }
+
+    if (person.nextFollowUp) {
+      const due = startOfDay(person.nextFollowUp);
+      const delta = daysBetween(today, due);
+      if (delta <= 0) {
+        signals.push({
+          id: `followup:${person.id}`,
+          type: "followup",
+          priority: delta < 0 ? 82 : 74,
+          tone: delta < 0 ? "risk" : "warn",
+          title: delta < 0 ? "Follow-up atrasado" : "Follow-up para hoy",
+          body: person.relation || "Retomar esta relación.",
+          personId: person.id,
+          entityId: person.id,
+          meta: delta < 0 ? `${Math.abs(delta)} día${Math.abs(delta) === 1 ? "" : "s"} de atraso` : "Hoy"
+        });
+      }
+    }
+  }
+
+  for (const meeting of upcomingMeetings(store, now)) {
+    const start = new Date(meeting.start);
+    const hours = (start - now) / 3600000;
+    if (hours <= 48) {
+      signals.push({
+        id: `meeting:${meeting.id}`,
+        type: "meeting",
+        priority: hours <= 6 ? 95 : 70,
+        tone: "good",
+        title: hours <= 24 ? "Reunión próxima" : "Preparar reunión",
+        body: meeting.title,
+        personId: meeting.personId,
+        entityId: meeting.id,
+        meta: formatDateTime(meeting.start)
+      });
+    }
+  }
+
+  return signals.sort((a, b) => b.priority - a.priority);
+}
+
+export function buildMeetingBrief(store, meetingId) {
+  const meeting = store.meetings.find(m => m.id === meetingId);
+  if (!meeting) return null;
+  const person = personById(store, meeting.personId);
+  if (!person) return null;
+  const interactions = interactionsFor(store, person.id).slice(0, 4);
+  return {
+    meeting,
+    person,
+    relationship: relationshipState(store, person, new Date()),
+    interactions,
+    commitments: openCommitmentsFor(store, person.id),
+    opportunities: opportunitiesFor(store, person.id),
+    context: person.relation || person.notes || "Todavía no agregaste contexto relacional.",
+    suggestedFocus: openCommitmentsFor(store, person.id)[0]?.title || opportunitiesFor(store, person.id)[0]?.title || "Actualizar contexto y próximos pasos."
+  };
+}
+
+export function formatDate(value) {
+  const d = toDate(value);
+  if (!d) return "—";
+  return new Intl.DateTimeFormat("es-AR", { day: "2-digit", month: "short", year: "numeric" }).format(d);
+}
+
+export function formatDateTime(value) {
+  const d = toDate(value);
+  if (!d) return "—";
+  return new Intl.DateTimeFormat("es-AR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }).format(d);
+}
+
+export function formatRelative(value, now = new Date()) {
+  const d = toDate(value);
+  if (!d) return "Sin registros";
+  const days = daysBetween(d, now);
+  if (days <= 0) return "Hoy";
+  if (days === 1) return "Ayer";
+  if (days < 30) return `Hace ${days} días`;
+  const months = Math.round(days / 30);
+  return `Hace ${months} mes${months === 1 ? "" : "es"}`;
+}
+
+export function csvEscape(value) {
+  let str = String(value ?? "");
+  if (/^[=+\-@]/.test(str)) str = `'${str}`;
+  return /[",\n]/.test(str) ? `"${str.replaceAll('"', '""')}"` : str;
+}
+
+export function peopleToCSV(store) {
+  const header = ["Nombre", "Rol", "Empresa", "Ciudad", "Email", "Teléfono", "LinkedIn", "Círculo", "Cadencia días", "Próximo follow-up", "Tags", "Contexto"];
+  const rows = store.people.map(p => [
+    p.name, p.role, p.company, p.city, p.email, p.phone, p.linkedin, p.circle,
+    p.cadenceDays, p.nextFollowUp, p.tags.join(" | "), p.relation
+  ]);
+  return [header, ...rows].map(row => row.map(csvEscape).join(",")).join("\n");
+}
+
+export function reportToMarkdown(store, now = new Date()) {
+  const lines = [
+    "# ORBITA — Informe de red",
+    "",
+    `Generado: ${formatDateTime(now.toISOString())}`,
+    "",
+    `Personas: ${store.people.length}`,
+    `Interacciones registradas: ${store.interactions.length}`,
+    `Compromisos abiertos: ${store.commitments.filter(c => c.status !== "done").length}`,
+    `Reuniones próximas: ${upcomingMeetings(store, now).length}`,
+    "",
+    "## Personas"
+  ];
+  for (const p of store.people) {
+    const last = lastInteraction(store, p.id);
+    const rel = relationshipState(store, p, now);
+    lines.push("", `### ${p.name}`, `- ${[p.role, p.company].filter(Boolean).join(" · ") || "Sin rol"}`, `- Círculo: ${p.circle}`, `- Estado: ${rel.label}`, `- Último registro: ${last ? formatDateTime(last.date) : "Sin historial"}`);
+    if (p.relation) lines.push(`- Contexto: ${p.relation}`);
+    const commitments = openCommitmentsFor(store, p.id);
+    if (commitments.length) lines.push(`- Compromisos: ${commitments.map(c => c.title).join("; ")}`);
+    const opportunities = opportunitiesFor(store, p.id);
+    if (opportunities.length) lines.push(`- Oportunidades: ${opportunities.map(o => o.title).join("; ")}`);
+  }
+  return lines.join("\n");
+}

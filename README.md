@@ -1,27 +1,56 @@
-# ORBITA — Relational Intelligence MVP
+# ORBITA — Relational Intelligence MVP 0.2.0
 
-Maqueta navegable del producto ORBITA: un agente de inteligencia relacional orientado inicialmente a networking profesional para founders y emprendedores.
+ORBITA es un agente de inteligencia relacional. Esta release implementa un **MVP local-first, manual y completamente editable** para validar el producto antes de integrar IA, calendarios, email o redes sociales.
 
-## Qué incluye
+## Qué hace esta versión
 
-- Dashboard "Hoy" con prioridades relacionales.
-- Mapa conceptual de red.
-- Perfiles relacionales.
-- Radar de señales.
-- Meeting Briefs.
-- Sugerencias de conexiones.
-- Memoria longitudinal.
-- Integraciones y privacidad como placeholders.
-- Command palette con `⌘/Ctrl + K`.
-- Drawers interactivos y acciones demo.
+El usuario carga información de forma deliberada desde un único punto de entrada global: **Capturar**.
+
+Puede registrar:
+
+- una persona;
+- una interacción;
+- un compromiso;
+- una reunión;
+- una oportunidad.
+
+Todos los registros pueden volver a abrirse, editarse o eliminarse. Los compromisos cumplidos y las reuniones realizadas no desaparecen: siguen viviendo dentro del historial de la relación.
+
+## Loop de producto
+
+**Capturar → organizar → detectar señales → preparar contexto → actuar → registrar resultado.**
+
+La interfaz evita capacidades ficticias. No hay chat de IA simulado, match percentages ni scores relacionales opacos. Las señales de **Hoy** se calculan con reglas explícitas usando únicamente información cargada por el usuario.
+
+## Navegación
+
+- **Hoy:** lo temporalmente importante y captura rápida.
+- **Personas:** contexto completo de cada relación.
+- **Red:** mapa por círculos definidos por el usuario.
+- **Agenda:** reuniones y compromisos pendientes.
+- **Datos:** perfil local, backup, importación, exportación y reset.
+
+## Funcionalidades
+
+- Captura universal desde cualquier pantalla.
+- CRUD de personas, interacciones, compromisos, oportunidades y reuniones.
+- Persistencia automática en `localStorage`.
+- Contexto relacional, tags, círculo, cadencia y follow-up por persona.
+- Señales deterministas por cadencia, follow-up, compromisos vencidos y reuniones próximas.
+- Meeting Brief factual con historial, contexto, pendientes y oportunidades.
+- Búsqueda global `⌘/Ctrl + K`.
+- Backup completo JSON reimportable.
+- Exportación de personas a CSV.
+- Informe de red en Markdown.
+- Importación de backup JSON.
+- Restaurar demo o empezar con espacio vacío.
 - Responsive desktop/tablet/mobile.
-- Build sin dependencias de terceros.
-
-> Todos los nombres, relaciones, señales y datos son ficticios y existen únicamente para demostrar UX.
+- Accesibilidad de teclado y `prefers-reduced-motion`.
+- Build sin dependencias externas de runtime.
 
 ## Ejecutar localmente
 
-Requisito: Node.js 20 o superior.
+Requiere Node.js 20–24.
 
 ```bash
 npm run dev
@@ -39,78 +68,39 @@ http://localhost:4173
 npm run validate
 ```
 
-Esto corre comprobaciones estructurales y genera `dist/`.
+La release 0.2.0 fue cerrada con:
+
+- 26/26 checks estructurales y de sintaxis;
+- 8/8 tests unitarios;
+- 38/38 escenarios funcionales de navegador en Chromium;
+- build de producción aprobado.
+
+Ver `QA-REPORT.md`.
 
 ## Deploy en Vercel
 
-El repositorio ya incluye `vercel.json`.
+El repositorio es intencionalmente **plano** para que también pueda subirse desde la interfaz web de GitHub sin romper rutas de build.
 
-1. Subí la carpeta a un repositorio de GitHub.
-2. En Vercel elegí **Add New → Project**.
-3. Importá el repositorio.
-4. Deploy.
-
-Vercel ejecutará:
-
-```text
-npm run build
-```
-
-y publicará:
-
-```text
-dist/
-```
+1. Subí los archivos de este ZIP a la raíz del repositorio.
+2. Importá el repositorio en Vercel o dejá que el proyecto conectado redeploye automáticamente.
+3. Vercel ejecutará `npm run build`.
+4. Se publicará `dist/`.
 
 No requiere variables de entorno.
 
-## Estructura
+## Datos y privacidad en 0.2
 
-```text
-orbita-mvp/
-├─ src/
-│  ├─ index.html
-│  ├─ styles.css
-│  ├─ app.js
-│  ├─ data.js
-│  ├─ 404.html
-│  └─ assets/
-├─ scripts/
-│  ├─ dev.mjs
-│  ├─ check.mjs
-│  └─ build.mjs
-├─ docs/
-├─ package.json
-└─ vercel.json
-```
+Los datos viven solamente en el navegador donde se usa ORBITA. No existe backend ni sincronización entre dispositivos. Usá **Datos → Backup completo** para conservar o mover la información.
 
-## Qué NO es todavía
+## Próximo gate de producto
 
-Esta versión no tiene:
+Antes de automatizar fuentes externas debemos observar uso real y responder:
 
-- autenticación;
-- base de datos;
-- IA real;
-- ingestión de Gmail/Calendar;
-- knowledge graph;
-- backend multiusuario;
-- persistencia;
-- analytics;
-- APIs reales.
+1. ¿qué información captura espontáneamente un founder?;
+2. ¿qué campos ignora?;
+3. ¿qué señales realmente cambian una acción?;
+4. ¿qué Meeting Brief se consulta antes de una reunión?;
+5. ¿qué fuente externa ahorraría más carga manual: Calendar, email, contactos u otra?;
+6. ¿qué datos nunca deberíamos inferir automáticamente?
 
-La intención es fijar una **base visual y de producto** antes de tomar decisiones de infraestructura.
-
-## Próxima evolución sugerida
-
-Una vez validado el concepto visual y los flujos:
-
-1. congelar MVP funcional;
-2. definir modelo de datos;
-3. diseñar memoria factual/inferencial;
-4. implementar auth;
-5. integrar calendario/contactos;
-6. agregar backend y persistencia;
-7. agregar agente de IA con tools;
-8. QA de privacidad, trazabilidad e inferencias.
-
-Ver `docs/ARCHITECTURE.md` y `docs/PRODUCT-MVP.md`.
+Eso determinará la arquitectura de la fase con backend e inteligencia real.

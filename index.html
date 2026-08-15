@@ -3,121 +3,76 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#0a0d14" />
-  <meta name="description" content="ORBITA — agente de inteligencia relacional para fundadores y emprendedores." />
-  <title>ORBITA — Relational Intelligence</title>
-  <link rel="icon" href="/assets/orbita-mark.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/styles.css" />
+  <meta name="theme-color" content="#0b0d12" />
+  <meta name="description" content="ORBITA — inteligencia relacional para cuidar y desarrollar tu red." />
+  <title>ORBITA — Inteligencia Relacional</title>
+  <link rel="icon" href="./assets/orbita-mark.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <div id="app">
     <aside class="sidebar" id="sidebar">
       <div class="brand">
-        <img src="/assets/orbita-mark.svg" alt="" class="brand-mark" />
-        <div>
-          <div class="brand-name">ORBITA</div>
-          <div class="brand-kicker">RELATIONAL INTELLIGENCE</div>
-        </div>
+        <img src="./assets/orbita-mark.svg" class="brand-mark" alt="" />
+        <div><strong>ORBITA</strong><span>RELATIONAL INTELLIGENCE</span></div>
       </div>
 
       <nav class="nav" aria-label="Navegación principal">
-        <button class="nav-item active" data-view="today" aria-current="page">
-          <span data-icon="spark"></span><span>Hoy</span>
-        </button>
-        <button class="nav-item" data-view="network">
-          <span data-icon="network"></span><span>Mi red</span>
-        </button>
-        <button class="nav-item" data-view="people">
-          <span data-icon="people"></span><span>Personas</span>
-        </button>
-        <button class="nav-item" data-view="radar">
-          <span data-icon="radar"></span><span>Radar</span>
-          <span class="nav-count">6</span>
-        </button>
-        <button class="nav-item" data-view="meetings">
-          <span data-icon="calendar"></span><span>Reuniones</span>
-        </button>
-        <button class="nav-item" data-view="connect">
-          <span data-icon="link"></span><span>Conectar</span>
-        </button>
-        <button class="nav-item" data-view="memory">
-          <span data-icon="memory"></span><span>Memoria</span>
-        </button>
+        <button class="nav-item" data-route="today"><span data-icon="home"></span><span>Hoy</span><span class="nav-badge" id="today-badge"></span></button>
+        <button class="nav-item" data-route="people"><span data-icon="people"></span><span>Personas</span></button>
+        <button class="nav-item" data-route="network"><span data-icon="network"></span><span>Red</span></button>
+        <button class="nav-item" data-route="agenda"><span data-icon="calendar"></span><span>Agenda</span></button>
+        <button class="nav-item" data-route="data"><span data-icon="database"></span><span>Datos</span></button>
       </nav>
 
       <div class="sidebar-spacer"></div>
-
-      <div class="sidebar-card">
-        <div class="sidebar-card-orbit"></div>
-        <div class="eyebrow">DEMO MODE</div>
-        <strong>Tu red se está ordenando.</strong>
-        <p>8 perfiles · 27 interacciones · 6 señales</p>
-      </div>
-
-      <button class="nav-item nav-item-subtle" data-view="settings">
-        <span data-icon="settings"></span><span>Configuración</span>
-      </button>
-
-      <div class="user-chip">
-        <div class="avatar avatar-user">IG</div>
-        <div class="user-chip-copy">
-          <strong>Iván</strong>
-          <span>Founder · Demo</span>
-        </div>
-        <span class="muted" data-icon="chevron"></span>
+      <div class="source-card">
+        <span class="source-dot"></span>
+        <div><strong>Fuente manual</strong><span>Guardado en este navegador</span></div>
       </div>
     </aside>
 
     <main class="shell">
       <header class="topbar">
-        <button class="icon-btn mobile-only" id="mobile-menu-btn" aria-label="Abrir menú">
-          <span data-icon="menu"></span>
-        </button>
-        <div class="topbar-title">
-          <span class="topbar-context">ORBITA</span>
-          <strong id="page-title">Hoy</strong>
+        <div class="topbar-left">
+          <button class="icon-btn mobile-only" id="mobile-menu" aria-label="Abrir navegación"><span data-icon="menu"></span></button>
+          <div class="route-label"><span>ORBITA</span><strong id="route-title">Hoy</strong></div>
         </div>
-        <button class="command-trigger" id="command-trigger" aria-label="Abrir buscador y comandos">
-          <span data-icon="search"></span>
-          <span>Buscar personas, notas o acciones</span>
-          <kbd>⌘ K</kbd>
-        </button>
+        <button class="search-trigger" id="search-trigger"><span data-icon="search"></span><span>Buscar en tu red</span><kbd>⌘ K</kbd></button>
         <div class="topbar-actions">
-          <span class="status-pill"><span class="status-dot"></span> Demo sincronizada</span>
-          <button class="icon-btn" aria-label="Notificaciones" data-toast="No hay notificaciones nuevas.">
-            <span data-icon="bell"></span>
-          </button>
-          <button class="agent-mini" id="agent-mini">O</button>
+          <button class="btn btn-primary" data-action="open-capture"><span data-icon="plus"></span><span>Capturar</span></button>
         </div>
       </header>
-
-      <div class="view" id="view-root" tabindex="-1"></div>
+      <section class="view" id="view-root" tabindex="-1"></section>
     </main>
 
     <div class="mobile-scrim" id="mobile-scrim"></div>
 
     <div class="drawer-shell" id="drawer-shell" aria-hidden="true">
-      <div class="drawer-scrim" data-close-drawer></div>
+      <div class="drawer-scrim" data-action="close-drawer"></div>
       <aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-label="Detalle">
         <div id="drawer-content"></div>
       </aside>
     </div>
 
+    <div class="modal-shell" id="modal-shell" aria-hidden="true">
+      <div class="modal-scrim" data-action="close-modal"></div>
+      <section class="modal" id="modal" role="dialog" aria-modal="true" aria-label="Formulario">
+        <div id="modal-content"></div>
+      </section>
+    </div>
+
     <div class="command-shell" id="command-shell" aria-hidden="true">
-      <div class="command-scrim" data-close-command></div>
-      <section class="command-palette" role="dialog" aria-modal="true" aria-label="Comandos de ORBITA">
-        <div class="command-input-wrap">
-          <span data-icon="search"></span>
-          <input id="command-input" autocomplete="off" placeholder="Preguntá, buscá o ejecutá una acción…" />
-          <kbd>ESC</kbd>
-        </div>
+      <div class="command-scrim" data-action="close-command"></div>
+      <section class="command" role="dialog" aria-modal="true" aria-label="Buscar en ORBITA">
+        <div class="command-input-wrap"><span data-icon="search"></span><input id="command-input" autocomplete="off" placeholder="Persona, empresa, nota o acción…" /><kbd>ESC</kbd></div>
         <div class="command-results" id="command-results"></div>
       </section>
     </div>
 
+    <input type="file" id="import-file" accept="application/json,.json" hidden />
     <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
   </div>
-
-  <script type="module" src="/app.js"></script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

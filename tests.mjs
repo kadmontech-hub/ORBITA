@@ -1,0 +1,22 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { normalizeStore, relationshipState, computeSignals, buildMeetingBrief, peopleToCSV, reportToMarkdown, daysBetween } from "./core.js";
+
+const fixedNow = new Date("2026-08-15T12:00:00-03:00");
+const base = normalizeStore({
+  profile:{name:"Test"},
+  people:[{id:"p1",name:"Ana Test",circle:"Estratégico",cadenceDays:10,relation:"Contexto",tags:["IA"]}],
+  interactions:[{id:"i1",personId:"p1",date:"2026-07-25T12:00:00-03:00",type:"Reunión",title:"Última",notes:"Nota"}],
+  commitments:[{id:"c1",personId:"p1",title:"Enviar deck",dueDate:"2026-08-14",status:"open"}],
+  opportunities:[{id:"o1",personId:"p1",title:"Beta",stage:"Activa",notes:""}],
+  meetings:[{id:"m1",personId:"p1",title:"Café",start:"2026-08-15T15:00:00-03:00",durationMin:30,status:"upcoming",notes:"Preparar"}]
+});
+
+test("normalization creates canonical arrays",()=>{ assert.equal(base.schemaVersion,2); assert.equal(base.people.length,1); assert.equal(base.interactions[0].source,"manual"); });
+test("date-only arithmetic is stable",()=>{ assert.equal(daysBetween("2026-08-14","2026-08-15"),1); });
+test("relationship falls out of cadence",()=>{ const rel=relationshipState(base,base.people[0],fixedNow); assert.equal(rel.tone,"risk"); assert.equal(rel.label,"Enfriándose"); });
+test("signals prioritize overdue commitment and imminent meeting",()=>{ const signals=computeSignals(base,fixedNow); assert.ok(signals.some(s=>s.type==="commitment"&&s.tone==="risk")); assert.ok(signals.some(s=>s.type==="meeting")); assert.equal(signals[0].type,"commitment"); });
+test("meeting brief uses factual context",()=>{ const brief=buildMeetingBrief(base,"m1"); assert.equal(brief.person.name,"Ana Test"); assert.equal(brief.commitments[0].title,"Enviar deck"); assert.equal(brief.suggestedFocus,"Enviar deck"); });
+test("CSV export includes people",()=>{ const csv=peopleToCSV(base); assert.match(csv,/Ana Test/); assert.match(csv,/Estratégico/); });
+test("Markdown report includes relationship context",()=>{ const md=reportToMarkdown(base,fixedNow); assert.match(md,/ORBITA/); assert.match(md,/Ana Test/); assert.match(md,/Contexto/); });
+test("empty store remains valid",()=>{ const empty=normalizeStore({}); assert.deepEqual(empty.people,[]); assert.deepEqual(empty.meetings,[]); });

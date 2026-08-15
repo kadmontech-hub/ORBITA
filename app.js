@@ -1,50 +1,74 @@
-import { people, signals, meetings, connections, memoryEvents } from "./data.js";
+import { seedStore } from "./seed.js";
+import {
+  deepClone, makeId, normalizeStore, personById, interactionsFor, lastInteraction,
+  relationshipState, openCommitmentsFor, opportunitiesFor, upcomingMeetings,
+  computeSignals, buildMeetingBrief, formatDate, formatDateTime, formatRelative,
+  peopleToCSV, reportToMarkdown
+} from "./core.js";
 
-const state = {
-  view: "today",
-  personFilter: "Todos",
-  graphFilter: "Todas",
-  resolvedSignals: new Set()
+const STORAGE_KEY = "orbita.store.v2";
+const ROUTES = {
+  today: "Hoy",
+  people: "Personas",
+  network: "Red",
+  agenda: "Agenda",
+  data: "Datos"
 };
 
+const ui = {
+  peopleQuery: "",
+  circleFilter: "Todos",
+  networkFilter: "Todos",
+  capturePersonId: "",
+  captureKind: ""
+};
+
+let store = loadStore();
+
 const viewRoot = document.querySelector("#view-root");
-const pageTitle = document.querySelector("#page-title");
+const routeTitle = document.querySelector("#route-title");
 const drawerShell = document.querySelector("#drawer-shell");
 const drawerContent = document.querySelector("#drawer-content");
+const modalShell = document.querySelector("#modal-shell");
+const modalContent = document.querySelector("#modal-content");
 const commandShell = document.querySelector("#command-shell");
 const commandInput = document.querySelector("#command-input");
 const commandResults = document.querySelector("#command-results");
+const toastStack = document.querySelector("#toast-stack");
 const sidebar = document.querySelector("#sidebar");
 const mobileScrim = document.querySelector("#mobile-scrim");
-const toastStack = document.querySelector("#toast-stack");
+const importFile = document.querySelector("#import-file");
 
 const iconPaths = {
-  spark: '<path d="M12 3l1.2 3.8L17 8l-3.8 1.2L12 13l-1.2-3.8L7 8l3.8-1.2L12 3Z"/><path d="M5 14l.8 2.2L8 17l-2.2.8L5 20l-.8-2.2L2 17l2.2-.8L5 14Z"/>',
-  network: '<circle cx="6" cy="7" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.3 8.1l2.8 7.4M15.8 8l-2.6 7.5M8.4 7.2l7.1-.8"/>',
-  people: '<path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><path d="M20 8v6M23 11h-6"/>',
-  radar: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12l6-6"/><circle cx="15.8" cy="8.2" r="1.2"/>',
+  home: '<path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10.5V20h13v-9.5M9.5 20v-6h5v6"/>',
+  people: '<path d="M16 21v-1.8a4.2 4.2 0 0 0-4.2-4.2H5.2A4.2 4.2 0 0 0 1 19.2V21"/><circle cx="8.5" cy="7" r="4"/><path d="M18 8v6M21 11h-6"/>',
+  network: '<circle cx="6" cy="7" r="2.4"/><circle cx="18" cy="6" r="2.4"/><circle cx="12" cy="18" r="2.4"/><path d="m8.3 8 2.7 7.5M15.7 8l-2.6 7.5M8.5 7.1l7-.7"/>',
   calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/>',
-  link: '<path d="M10 13a5 5 0 0 0 7.1.1l2-2a5 5 0 0 0-7.1-7.1l-1.1 1.1"/><path d="M14 11a5 5 0 0 0-7.1-.1l-2 2A5 5 0 0 0 12 20l1.1-1.1"/>',
-  memory: '<path d="M9 3h6a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H9a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3Z"/><path d="M9 8h6M9 12h6M9 16h3"/>',
-  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3A1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/>',
-  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',
-  bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>',
-  chevron: '<path d="m9 18 6-6-6-6"/>',
-  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
-  arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
-  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
-  alert: '<path d="M10.3 4.6 2.5 18a2 2 0 0 0 1.7 3h15.6a2 2 0 0 0 1.7-3L13.7 4.6a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/>',
-  trend: '<path d="M3 17l6-6 4 4 8-9"/><path d="M15 6h6v6"/>',
-  check: '<path d="m5 12 4 4L19 6"/>',
+  database: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-4.2-4.2"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
-  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
-  note: '<path d="M5 3h10l4 4v14H5z"/><path d="M15 3v5h5M8 12h8M8 16h6"/>',
+  arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   person: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
-  command: '<path d="M9 6H6a3 3 0 1 1 3-3v18a3 3 0 1 1-3-3h12a3 3 0 1 1-3 3V3a3 3 0 1 1 3 3H6"/>',
-  filter: '<path d="M4 6h16M7 12h10M10 18h4"/>',
+  note: '<path d="M5 3h10l4 4v14H5z"/><path d="M15 3v5h5M8 12h8M8 16h6"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
+  brief: '<path d="M5 4h14v16H5z"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3M7 7l1 14h8l1-14M10 11v6M14 11v6"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  alert: '<path d="M10.2 4.5 2.6 18a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.8 4.5a2 2 0 0 0-3.6 0Z"/><path d="M12 9v4M12 17h.01"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7 .1l2-2A5 5 0 0 0 12 4l-1 1"/><path d="M14 11a5 5 0 0 0-7-.1l-2 2A5 5 0 0 0 12 20l1-1"/>',
+  download: '<path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 21h14"/>',
+  upload: '<path d="M12 17V5M7 10l5-5 5 5"/><path d="M5 21h14"/>',
+  spark: '<path d="M12 3l1.2 3.8L17 8l-3.8 1.2L12 13l-1.2-3.8L7 8l3.8-1.2L12 3Z"/><path d="M5 14l.8 2.2L8 17l-2.2.8L5 20l-.8-2.2L2 17l2.2-.8L5 14Z"/>',
+  phone: '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.7 19.7 0 0 1-8.6-3.1 19.3 19.3 0 0 1-6-6A19.7 19.7 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 2 .7 2.9a2 2 0 0 1-.5 2.1L8 10a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.5c1 .3 1.9.6 2.9.7a2 2 0 0 1 1.7 2Z"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
   external: '<path d="M14 3h7v7M10 14 21 3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/>',
-  lock: '<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>'
+  more: '<circle cx="5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1" fill="currentColor" stroke="none"/>',
+  filter: '<path d="M4 6h16M7 12h10M10 18h4"/>',
+  refresh: '<path d="M20 6v5h-5"/><path d="M4 18v-5h5"/><path d="M18.5 9A7 7 0 0 0 6 6l-2 2M5.5 15A7 7 0 0 0 18 18l2-2"/>',
+  archive: '<path d="M3 5h18v4H3zM5 9v11h14V9M10 13h4"/>'
 };
 
 function icon(name, size = 18) {
@@ -52,727 +76,669 @@ function icon(name, size = 18) {
 }
 
 function hydrateIcons(scope = document) {
-  scope.querySelectorAll("[data-icon]").forEach(el => {
-    el.innerHTML = icon(el.dataset.icon);
-  });
+  scope.querySelectorAll("[data-icon]").forEach(el => { el.innerHTML = icon(el.dataset.icon); });
 }
 
-const getPerson = id => people.find(p => p.id === id);
-
-function avatar(p, cls = "") {
-  return `<div class="avatar ${cls}" aria-hidden="true">${p.initials}</div>`;
+function esc(value = "") {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
 }
 
-function personCell(p) {
-  return `<div class="person-cell">${avatar(p)}<div><strong>${p.name}</strong><span>${p.role} · ${p.company}</span></div></div>`;
+function safeExternalUrl(value = "") {
+  try {
+    const url = new URL(String(value));
+    return ["http:", "https:"].includes(url.protocol) ? url.href : "#";
+  } catch {
+    return "#";
+  }
 }
 
-function pageHead(kicker, title, description, actions = "") {
-  return `
-    <div class="page-head">
-      <div>
-        <div class="eyebrow">${kicker}</div>
-        <h1>${title}</h1>
-        ${description ? `<p>${description}</p>` : ""}
-      </div>
-      ${actions ? `<div class="page-actions">${actions}</div>` : ""}
-    </div>`;
+function loadStore() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? normalizeStore(JSON.parse(raw)) : normalizeStore(deepClone(seedStore));
+  } catch {
+    return normalizeStore(deepClone(seedStore));
+  }
 }
 
-function metric(label, value, meta, iconName, metaClass = "") {
-  return `
-    <div class="card metric-card">
-      <div class="metric-label"><span>${label}</span>${icon(iconName)}</div>
-      <div class="metric-value">${value}</div>
-      <div class="metric-meta ${metaClass}">${meta}</div>
-    </div>`;
+function saveStore(message = "Guardado") {
+  store.updatedAt = new Date().toISOString();
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+  } catch {
+    toast("No pude guardar en este navegador. Exportá un backup antes de continuar.", "warn");
+  }
+  renderCurrentRoute();
+  updateSignalBadge();
+  if (message) toast(message);
 }
 
-function todayView() {
-  const sofia = getPerson("sofia");
-  const openSignals = signals.filter((_, i) => !state.resolvedSignals.has(i)).slice(0, 4);
-  return `
-    ${pageHead("INTELIGENCIA RELACIONAL", "Tu red, con contexto.", "ORBITA prioriza las relaciones, compromisos y oportunidades que merecen tu atención hoy.",
-      `<button class="btn" data-action="add-person">${icon("plus")} Agregar persona</button>
-       <button class="btn btn-primary" data-action="ask-orbita">${icon("spark")} Preguntar a ORBITA</button>`)}
-    <div class="grid dashboard-grid">
-      <div class="grid">
-        <section class="card hero-orbit">
-          <div class="hero-copy">
-            <div class="eyebrow">PULSO DE HOY</div>
-            <h2>Hay <span>3 relaciones</span> que pueden mover tu semana.</h2>
-            <p>Una reunión próxima, un vínculo que se está enfriando y una conexión de alto valor. ORBITA ya ordenó el contexto.</p>
-            <div class="hero-actions">
-              <button class="btn btn-primary" data-view-jump="radar">${icon("radar")} Ver prioridades</button>
-              <button class="btn btn-ghost" data-view-jump="network">${icon("network")} Explorar mi red</button>
-            </div>
-          </div>
-          <div class="hero-orbit-visual" aria-hidden="true">
-            <div class="orbit-ring r1"></div><div class="orbit-ring r2"></div><div class="orbit-ring r3"></div>
-            <div class="orbit-core"></div>
-            <div class="orbit-node n1">SM</div><div class="orbit-node n2">MF</div><div class="orbit-node n3">VR</div><div class="orbit-node n4">TA</div>
-          </div>
-        </section>
-
-        <div class="grid grid-4">
-          ${metric("Relaciones activas", "8", `${icon("trend", 11)} +2 este mes`, "people", "up")}
-          ${metric("Señales abiertas", `${signals.length - state.resolvedSignals.size}`, "2 requieren atención", "radar", "warn")}
-          ${metric("Compromisos", "4", "1 vencido", "check", "warn")}
-          ${metric("Conexiones sugeridas", "3", "91% mejor match", "link", "up")}
-        </div>
-
-        <section class="card">
-          <div class="card-head">
-            <div class="card-title">${icon("radar")}<strong>Prioridades relacionales</strong><span>Ordenadas por contexto, no por ruido.</span></div>
-            <button class="card-head-action" data-view-jump="radar">Ver radar completo →</button>
-          </div>
-          <div class="signal-list">
-            ${openSignals.map((s, idx) => signalRow(s, signals.indexOf(s))).join("")}
-          </div>
-        </section>
-      </div>
-
-      <div class="grid">
-        <section class="card meeting-preview">
-          <div class="meeting-time-row">
-            <div>
-              <div class="meeting-date">PRÓXIMA REUNIÓN · HOY</div>
-              <div class="meeting-time">10:30</div>
-            </div>
-            <span class="soft-pill">en 42 min</span>
-          </div>
-          <div class="person-line">
-            ${avatar(sofia)}
-            <div><strong>${sofia.name}</strong><span>${sofia.role} · ${sofia.company}</span></div>
-          </div>
-          <div class="divider"></div>
-          <dl>
-            <div class="mini-fact"><dt>Objetivo</dt><dd>Mostrar dirección de ORBITA y obtener feedback.</dd></div>
-            <div class="mini-fact"><dt>Recordá</dt><dd>Debés enviar una intro con Mateo.</dd></div>
-            <div class="mini-fact"><dt>Señal</dt><dd>Interés alto en comunidad y onboarding.</dd></div>
-          </dl>
-          <button class="btn full-width" data-meeting="m1">${icon("spark")} Abrir meeting brief</button>
-        </section>
-
-        <section class="card agent-card">
-          <div class="agent-top">
-            <div class="agent-orb"></div>
-            <div><strong>ORBITA</strong><span>Agente relacional · Demo</span></div>
-          </div>
-          <blockquote>“Antes de hablar con Sofía, resolvería la intro pendiente. Es una acción pequeña con impacto directo en confianza.”</blockquote>
-          <div class="agent-input" data-action="ask-orbita">
-            <span>Preguntame sobre tu red…</span>
-            <button aria-label="Enviar">${icon("arrow")}</button>
-          </div>
-        </section>
-
-        <section class="card">
-          <div class="card-head">
-            <div class="card-title">${icon("link")}<strong>Conexión destacada</strong></div>
-            <span class="connection-score">91% match</span>
-          </div>
-          <div class="connection-card">
-            <div class="connection-people">
-              <div class="connection-pair">${avatar(getPerson("sofia"))}${avatar(getPerson("mateo"))}</div>
-              <div><strong style="font-size:11px">${getPerson("sofia").name} ↔ ${getPerson("mateo").name}</strong><div class="muted" style="font-size:9px;margin-top:3px">SaaS B2B · IA · Early stage</div></div>
-            </div>
-            <p style="margin-top:12px">Hay una razón concreta para presentarlos: Sofía está explorando capital inteligente y Mateo busca founders con producto sólido.</p>
-            <button class="btn btn-small" data-view-jump="connect">Evaluar conexión</button>
-          </div>
-        </section>
-      </div>
-    </div>`;
+function currentRoute() {
+  const route = location.hash.replace(/^#\/?/, "").split("?")[0];
+  return ROUTES[route] ? route : "today";
 }
 
-function signalIcon(type) {
-  const map = {
-    followup: ["clock", "warn"],
-    meeting: ["calendar", ""],
-    intro: ["link", ""],
-    decay: ["alert", "rose"],
-    opportunity: ["trend", ""],
-    memory: ["memory", ""]
-  };
-  return map[type] || ["spark", ""];
+function go(route) {
+  location.hash = `#/${route}`;
 }
 
-function signalRow(s, index) {
-  const p = getPerson(s.personId);
-  const [i, cls] = signalIcon(s.type);
-  const priorityClass = s.priority === "Alta" ? "high" : s.priority === "Media" ? "medium" : "";
-  return `
-    <div class="signal-row" data-signal-index="${index}">
-      <div class="signal-icon ${cls}">${icon(i)}</div>
-      <div class="signal-main">
-        <strong>${s.title}</strong>
-        <p>${s.body}</p>
-        <div class="signal-meta">
-          <span class="priority-pill ${priorityClass}">${s.priority}</span>
-          <button class="soft-pill" style="background:transparent;cursor:pointer" data-person="${p.id}">${p.name}</button>
-        </div>
-      </div>
-      <div class="signal-actions">
-        <div>
-          <div class="signal-time">${s.time}</div>
-          <button class="btn btn-small" data-signal-action="${index}">${s.action}</button>
-        </div>
-      </div>
-    </div>`;
+function pageHead(kicker, title, description = "", actions = "") {
+  return `<header class="page-head"><div><span class="eyebrow">${esc(kicker)}</span><h1>${esc(title)}</h1>${description ? `<p>${esc(description)}</p>` : ""}</div>${actions ? `<div class="page-actions">${actions}</div>` : ""}</header>`;
 }
 
-function networkView() {
-  return `
-    ${pageHead("MAPA RELACIONAL", "Tu red no es una lista.", "Explorá cercanía, momentum y contexto. El mapa es una representación conceptual del futuro grafo relacional de ORBITA.",
-      `<button class="btn">${icon("filter")} Filtros</button><button class="btn btn-primary" data-action="ask-network">${icon("spark")} Analizar mi red</button>`)}
-    <div class="filters">
-      ${["Todas", "Círculo cercano", "Estratégica", "En riesgo"].map(f => `<button class="filter ${state.graphFilter === f ? "active" : ""}" data-graph-filter="${f}">${f}</button>`).join("")}
-    </div>
-    <section class="card graph-card">
-      <div class="graph-toolbar">
-        <button class="btn btn-small" data-toast="Zoom del mapa: placeholder.">${icon("plus")}</button>
-        <button class="btn btn-small" data-toast="Centrado en tu nodo.">${icon("person")}</button>
-      </div>
-      <div class="graph-legend">
-        <span class="legend-item"><span class="legend-dot green"></span>Cercana</span>
-        <span class="legend-item"><span class="legend-dot"></span>Activa</span>
-        <span class="legend-item"><span class="legend-dot violet"></span>Estratégica</span>
-      </div>
-      <div class="relationship-graph">${graphSvg()}</div>
-    </section>`;
+function initials(name) {
+  return String(name || "?").trim().split(/\s+/).slice(0, 2).map(x => x[0]?.toUpperCase()).join("") || "?";
 }
 
-function graphSvg() {
-  const filter = state.graphFilter;
-  const visible = people.filter(p => {
-    if (filter === "Todas") return true;
-    if (filter === "En riesgo") return p.momentum === "En riesgo";
-    return p.tier === filter;
-  });
-
-  const coords = {
-    sofia: [31, 27],
-    mateo: [70, 24],
-    valentina: [76, 58],
-    tomas: [61, 77],
-    julieta: [26, 72],
-    nicolas: [17, 48],
-    camila: [43, 16],
-    bruno: [84, 39]
-  };
-  const cx = 50, cy = 49;
-  const edgeHtml = visible.map(p => {
-    const [x,y] = coords[p.id];
-    return `<line class="graph-edge ${p.strength > 80 ? "strong" : ""}" x1="${cx}%" y1="${cy}%" x2="${x}%" y2="${y}%"/>`;
-  }).join("");
-
-  const nodeHtml = visible.map(p => {
-    const [x,y] = coords[p.id];
-    const r = p.strength > 84 ? 25 : p.strength > 70 ? 22 : 19;
-    return `<g class="graph-node" data-graph-person="${p.id}" transform="translate(${x} ${y})">
-      <circle r="${r / 5.5}"/>
-      <text y="1.1">${p.initials}</text>
-      <text class="graph-name" y="${r/5.5 + 3.5}">${p.name.split(" ")[0]}</text>
-    </g>`;
-  }).join("");
-
-  return `
-    <svg viewBox="0 0 100 100" preserveAspectRatio="xMidYMid meet" aria-label="Mapa demo de relaciones">
-      <defs>
-        <radialGradient id="userGradient"><stop offset="0%" stop-color="#8ea9ff"/><stop offset="100%" stop-color="#383a79"/></radialGradient>
-      </defs>
-      <circle class="graph-ring" cx="50" cy="49" r="14"/>
-      <circle class="graph-ring" cx="50" cy="49" r="27"/>
-      <circle class="graph-ring" cx="50" cy="49" r="39"/>
-      ${edgeHtml}
-      <g class="graph-node user-node" transform="translate(50 49)">
-        <circle r="5.8"/><text y="1.1">IG</text><text class="graph-name" y="10">Vos</text>
-      </g>
-      ${nodeHtml}
-    </svg>`;
+function avatar(person, extra = "") {
+  return `<div class="avatar ${extra}" aria-hidden="true">${esc(initials(person.name))}</div>`;
 }
 
-function peopleView() {
-  const filters = ["Todos", "Círculo cercano", "Estratégica", "Activa", "En riesgo"];
-  const filtered = people.filter(p => {
-    if (state.personFilter === "Todos") return true;
-    if (state.personFilter === "En riesgo") return p.momentum === "En riesgo";
-    return p.tier === state.personFilter;
-  });
-  return `
-    ${pageHead("RELACIONES", "Personas con historia.", "Cada perfil reúne contexto, señales, compromisos e historia relacional. Los datos actuales son ficticios y funcionan como placeholder.",
-      `<button class="btn">${icon("external")} Importar</button><button class="btn btn-primary" data-action="add-person">${icon("plus")} Nueva persona</button>`)}
-    <div class="filters">
-      ${filters.map(f => `<button class="filter ${state.personFilter === f ? "active" : ""}" data-person-filter="${f}">${f}</button>`).join("")}
-    </div>
-    <section class="card table-shell">
-      <table class="data-table">
-        <thead><tr><th>PERSONA</th><th>RELACIÓN</th><th>ÚLTIMO CONTACTO</th><th>FUERZA</th><th>MOMENTUM</th><th>PRÓXIMO</th></tr></thead>
-        <tbody>
-          ${filtered.map(p => `
-            <tr data-person="${p.id}">
-              <td>${personCell(p)}</td>
-              <td><span class="soft-pill">${p.tier}</span></td>
-              <td>${p.lastTouch}</td>
-              <td><div class="strength"><div class="strength-bar"><span style="width:${p.strength}%"></span></div><strong>${p.strength}</strong></div></td>
-              <td><span class="momentum ${p.momentum === "Subiendo" ? "up" : p.momentum === "En riesgo" ? "risk" : ""}">${p.momentum}</span></td>
-              <td>${p.nextTouch}</td>
-            </tr>`).join("")}
-        </tbody>
-      </table>
-    </section>`;
+function personMeta(person) {
+  return [person.role, person.company].filter(Boolean).join(" · ") || "Sin datos profesionales";
 }
 
-function radarView() {
-  const openSignals = signals.filter((_, i) => !state.resolvedSignals.has(i));
-  return `
-    ${pageHead("RADAR", "Lo importante antes de que sea tarde.", "ORBITA detecta cambios de momentum, compromisos, oportunidades y relaciones que requieren atención.",
-      `<button class="btn" data-toast="Preferencias del radar: placeholder.">${icon("settings")} Configurar radar</button>`)}
-    <section class="card radar-summary">
-      <div>
-        <div class="eyebrow">LECTURA ACTUAL</div>
-        <h2>${openSignals.length} señales merecen contexto.</h2>
-        <p>Dos son urgentes: una relación estratégica con 18 días sin contacto y una reunión próxima con compromisos abiertos.</p>
-      </div>
-      <div class="radar-visual" aria-hidden="true">
-        <div class="radar-sweep"></div>
-        <span class="radar-point" style="left:27px;top:37px"></span>
-        <span class="radar-point" style="right:22px;top:61px"></span>
-        <span class="radar-point" style="left:57px;bottom:19px"></span>
-      </div>
-    </section>
-    <section class="card space-top">
-      <div class="card-head"><div class="card-title">${icon("radar")}<strong>Señales abiertas</strong><span>${openSignals.length} activas</span></div></div>
-      <div class="signal-list">
-        ${openSignals.length ? openSignals.map(s => signalRow(s, signals.indexOf(s))).join("") : `<div class="empty-state"><div><div class="empty-orbit"></div><h3>Radar limpio</h3><p>Marcaste todas las señales demo como atendidas.</p></div></div>`}
-      </div>
-    </section>`;
+function statePill(rel) {
+  return `<span class="state-pill ${rel.tone}"><span></span>${esc(rel.label)}</span>`;
 }
 
-function meetingsView() {
-  return `
-    ${pageHead("MEETING BRIEF", "Entrá a cada conversación con memoria.", "Antes de una reunión, ORBITA resume historia, pendientes, señales y oportunidades para que no empieces desde cero.",
-      `<button class="btn" data-toast="Sincronización de calendario: placeholder.">${icon("calendar")} Sincronizar calendario</button>`)}
-    <div class="grid grid-2">
-      ${meetings.map(m => {
-        const p = getPerson(m.personId);
-        return `
-          <article class="card meeting-card">
-            <div class="meeting-card-top">
-              <div class="meeting-card-time"><strong>${m.time}</strong><span>${m.date} · ${m.duration}</span></div>
-              <div class="meeting-card-info">${personCell(p)}<p>${m.mode}</p></div>
-              <button class="btn btn-small" data-meeting="${m.id}">${icon("spark")} Abrir brief</button>
-            </div>
-            <div class="meeting-card-body">
-              <div class="section-label" style="margin-top:0">OBJETIVO</div>
-              <p class="meeting-objective">${m.objective}</p>
-              <div class="section-label">ORBITA SUGIERE</div>
-              <ul class="bullet-list">${m.suggested.slice(0,2).map(x => `<li>${x}</li>`).join("")}</ul>
-            </div>
-          </article>`;
-      }).join("")}
-      <article class="card empty-state">
-        <div>
-          <div class="empty-orbit"></div>
-          <h3>Los próximos briefs aparecerán solos.</h3>
-          <p>En el producto real, ORBITA observará el calendario y preparará contexto antes de cada reunión.</p>
-          <button class="btn" data-toast="Google Calendar es una integración placeholder.">Conectar calendario</button>
-        </div>
-      </article>
-    </div>`;
+function circlePill(circle) {
+  return `<span class="circle-pill circle-${circle.toLowerCase().replaceAll("é", "e")}">${esc(circle)}</span>`;
 }
 
-function connectView() {
-  return `
-    ${pageHead("CONEXIONES", "Presentaciones con una razón real.", "ORBITA no conecta personas por similitud superficial. Busca intención, timing, reciprocidad y valor para ambas partes.",
-      `<button class="btn" data-toast="Reglas de conexión: placeholder.">${icon("settings")} Reglas</button>`)}
-    <div class="grid grid-3">
-      ${connections.map(c => {
-        const a = getPerson(c.a), b = getPerson(c.b);
-        return `
-          <article class="card connection-card">
-            <div class="connection-people">
-              <div class="connection-pair">${avatar(a)}${avatar(b)}</div>
-              <span class="connection-score">${c.score}%</span>
-            </div>
-            <h3>${a.name.split(" ")[0]} ↔ ${b.name.split(" ")[0]}</h3>
-            <p>${c.reason}</p>
-            <div class="tag-row">${c.common.map(t => `<span class="tag">${t}</span>`).join("")}</div>
-            <div class="connection-actions">
-              <button class="btn btn-small" data-connect="${c.a}|${c.b}">${icon("mail")} Preparar intro</button>
-              <button class="btn btn-small btn-ghost" data-toast="Sugerencia pospuesta.">Ahora no</button>
-            </div>
-          </article>`;
-      }).join("")}
-    </div>
-    <section class="card space-top empty-state">
-      <div>
-        <div class="empty-orbit"></div>
-        <h3>El valor está en el timing.</h3>
-        <p>Cuando haya evidencia suficiente, nuevas conexiones aparecerán acá con una explicación auditable.</p>
-      </div>
-    </section>`;
+function emptyState(iconName, title, body, action = "") {
+  return `<div class="empty-state"><div class="empty-icon">${icon(iconName, 22)}</div><strong>${esc(title)}</strong><p>${esc(body)}</p>${action}</div>`;
 }
 
-function memoryView() {
-  return `
-    ${pageHead("MEMORIA RELACIONAL", "Una historia que no se pierde.", "Interacciones, hechos, compromisos e inferencias deberían conservar evidencia y tiempo. Esta línea temporal simula esa memoria longitudinal.",
-      `<button class="btn" data-toast="Exportación de memoria: placeholder.">${icon("external")} Exportar</button>`)}
-    <div class="grid dashboard-grid">
-      <section class="card card-pad">
-        <div class="timeline">
-          ${memoryEvents.map(e => {
-            const p = getPerson(e.personId);
-            return `
-              <div class="timeline-item">
-                <div class="timeline-dot"></div>
-                <div class="card timeline-card">
-                  <div class="timeline-meta"><span>${e.date}</span><span>·</span><span>${e.channel}</span></div>
-                  <strong>${p.name}</strong>
-                  <p>${e.text}</p>
-                </div>
-              </div>`;
-          }).join("")}
-        </div>
-      </section>
-      <div class="grid">
-        <section class="card card-pad">
-          <div class="eyebrow">PRINCIPIO</div>
-          <h3 style="font-size:15px;margin:9px 0 7px">Hechos ≠ inferencias.</h3>
-          <p class="drawer-text">La arquitectura futura debería diferenciar lo que efectivamente ocurrió de lo que ORBITA deduce, y conservar la evidencia original.</p>
-          <div class="divider"></div>
-          <div class="fact-list">
-            <div class="fact-row">Cada memoria tiene fecha y origen.</div>
-            <div class="fact-row">Las inferencias pueden cambiar.</div>
-            <div class="fact-row">El usuario puede corregir contexto.</div>
-          </div>
-        </section>
-        <section class="card card-pad">
-          <div class="card-title">${icon("lock")}<strong>Privacidad por diseño</strong></div>
-          <p class="drawer-text" style="margin-top:12px">Placeholder de producto: permisos explícitos, trazabilidad, control de borrado y límites claros para inferencias sensibles.</p>
-        </section>
-      </div>
-    </div>`;
-}
-
-function settingsView() {
-  const integrations = [
-    ["G", "Google Calendar", "Reuniones y contexto temporal"],
-    ["M", "Gmail", "Hilos, compromisos y seguimiento"],
-    ["C", "Contactos", "Base inicial de personas"],
-    ["W", "WhatsApp", "Placeholder · futura evaluación"],
-    ["L", "LinkedIn", "Placeholder · sujeto a APIs y permisos"]
-  ];
-  return `
-    ${pageHead("CONFIGURACIÓN", "Tu ORBITA.", "Centro conceptual para integraciones, privacidad, preferencias del agente y reglas de memoria.")}
-    <div class="grid settings-grid">
-      <section class="card settings-menu">
-        <button class="active">${icon("person")} Perfil</button>
-        <button>${icon("external")} Integraciones</button>
-        <button>${icon("memory")} Memoria</button>
-        <button>${icon("radar")} Radar</button>
-        <button>${icon("lock")} Privacidad</button>
-      </section>
-      <section class="card">
-        <div class="card-head"><div class="card-title"><strong>Integraciones</strong><span>Todo es placeholder en esta maqueta.</span></div></div>
-        ${integrations.map(([mark, name, desc], i) => `
-          <div class="integration">
-            <div class="integration-mark">${mark}</div>
-            <div class="integration-copy"><strong>${name}</strong><span>${desc}</span></div>
-            <button class="btn btn-small" data-toast="${name}: integración placeholder.">${i < 3 ? "Conectar" : "Próximamente"}</button>
-          </div>`).join("")}
-      </section>
-    </div>`;
-}
-
-const views = {
-  today: ["Hoy", todayView],
-  network: ["Mi red", networkView],
-  people: ["Personas", peopleView],
-  radar: ["Radar", radarView],
-  meetings: ["Reuniones", meetingsView],
-  connect: ["Conectar", connectView],
-  memory: ["Memoria", memoryView],
-  settings: ["Configuración", settingsView]
-};
-
-function renderView(view = state.view) {
-  state.view = views[view] ? view : "today";
-  const [title, render] = views[state.view];
-  pageTitle.textContent = title;
-  document.title = `${title} · ORBITA`;
-  document.querySelectorAll(".nav-item[data-view]").forEach(btn => {
-    const active = btn.dataset.view === state.view;
+function renderCurrentRoute() {
+  const route = currentRoute();
+  routeTitle.textContent = ROUTES[route];
+  document.querySelectorAll("[data-route]").forEach(btn => {
+    const active = btn.dataset.route === route;
     btn.classList.toggle("active", active);
     if (active) btn.setAttribute("aria-current", "page"); else btn.removeAttribute("aria-current");
   });
-  viewRoot.innerHTML = render();
-  bindViewEvents();
+  const renderer = { today: todayView, people: peopleView, network: networkView, agenda: agendaView, data: dataView }[route];
+  viewRoot.innerHTML = renderer();
+  hydrateIcons(viewRoot);
   viewRoot.focus({ preventScroll: true });
-  window.scrollTo({ top: 0, behavior: "instant" });
+  closeMobileNav();
 }
 
-function bindViewEvents() {
-  viewRoot.querySelectorAll("[data-view-jump]").forEach(btn => btn.addEventListener("click", () => navigate(btn.dataset.viewJump)));
-  viewRoot.querySelectorAll("[data-person]").forEach(el => el.addEventListener("click", e => {
-    e.stopPropagation();
-    openPersonDrawer(el.dataset.person);
-  }));
-  viewRoot.querySelectorAll("tr[data-person]").forEach(row => row.addEventListener("click", () => openPersonDrawer(row.dataset.person)));
-  viewRoot.querySelectorAll("[data-graph-person]").forEach(node => node.addEventListener("click", () => openPersonDrawer(node.dataset.graphPerson)));
-  viewRoot.querySelectorAll("[data-meeting]").forEach(btn => btn.addEventListener("click", () => openMeetingDrawer(btn.dataset.meeting)));
-  viewRoot.querySelectorAll("[data-signal-action]").forEach(btn => btn.addEventListener("click", () => handleSignal(Number(btn.dataset.signalAction))));
-  viewRoot.querySelectorAll("[data-person-filter]").forEach(btn => btn.addEventListener("click", () => {
-    state.personFilter = btn.dataset.personFilter;
-    renderView("people");
-  }));
-  viewRoot.querySelectorAll("[data-graph-filter]").forEach(btn => btn.addEventListener("click", () => {
-    state.graphFilter = btn.dataset.graphFilter;
-    renderView("network");
-  }));
-  viewRoot.querySelectorAll("[data-connect]").forEach(btn => btn.addEventListener("click", () => {
-    const [a,b] = btn.dataset.connect.split("|");
-    openIntroDrawer(a,b);
-  }));
-  viewRoot.querySelectorAll("[data-action]").forEach(btn => btn.addEventListener("click", () => handleAction(btn.dataset.action)));
-  viewRoot.querySelectorAll("[data-toast]").forEach(btn => btn.addEventListener("click", () => toast(btn.dataset.toast)));
+function updateSignalBadge() {
+  const count = computeSignals(store).length;
+  const badge = document.querySelector("#today-badge");
+  badge.textContent = count ? String(Math.min(count, 99)) : "";
+  badge.hidden = !count;
 }
 
-function navigate(view) {
-  renderView(view);
-  if (window.innerWidth <= 900) closeMobileMenu();
-}
+function todayView() {
+  const signals = computeSignals(store).slice(0, 6);
+  const meetings = upcomingMeetings(store).slice(0, 3);
+  const openCommitments = store.commitments.filter(c => c.status !== "done");
+  const atRisk = store.people.filter(p => ["warn", "risk"].includes(relationshipState(store, p).tone));
+  const lastActivity = [...store.interactions].sort((a, b) => new Date(b.date) - new Date(a.date)).slice(0, 4);
 
-function handleAction(action) {
-  if (action === "ask-orbita" || action === "ask-network") openCommandPalette();
-  if (action === "add-person") {
-    openGenericDrawer("Nueva persona", `
-      <div class="empty-state" style="min-height:420px">
-        <div><div class="empty-orbit"></div><h3>Alta de persona · placeholder</h3><p>En el MVP real, este flujo puede aceptar alta manual, importación o enriquecimiento autorizado.</p><button class="btn btn-primary" data-close-drawer>Entendido</button></div>
-      </div>`);
+  if (!store.people.length) {
+    return `${pageHead("INICIO", "Construí tu red con contexto.", "ORBITA empieza con una sola persona y una interacción real.")}
+      <section class="onboarding-card"><div class="onboarding-mark">${icon("network", 30)}</div><h2>Tu espacio está vacío</h2><p>Cargá manualmente una persona. Después registrá qué pasó, qué quedó pendiente y cuándo querés retomar.</p><button class="btn btn-primary" data-action="capture-kind" data-kind="person">${icon("plus")} Agregar primera persona</button></section>`;
   }
+
+  return `
+    ${pageHead("HOY", "Lo importante, sin ruido.", "Señales calculadas únicamente con los datos que registraste.", `<button class="btn btn-ghost" data-route="people">Ver personas ${icon("arrow")}</button>`)}
+    <div class="summary-strip">
+      <div><span>Personas</span><strong>${store.people.length}</strong></div>
+      <div><span>Por retomar</span><strong>${atRisk.length}</strong></div>
+      <div><span>Compromisos abiertos</span><strong>${openCommitments.length}</strong></div>
+      <div><span>Próximas reuniones</span><strong>${meetings.length}</strong></div>
+    </div>
+
+    <div class="today-grid">
+      <section class="card signals-card">
+        <div class="section-head"><div><span class="eyebrow">PRIORIDAD</span><h2>Qué merece atención</h2></div><span class="section-count">${signals.length}</span></div>
+        ${signals.length ? `<div class="signal-list">${signals.map(signalRow).join("")}</div>` : emptyState("check", "Todo al día", "No hay compromisos vencidos, reuniones inminentes ni relaciones fuera de cadencia.")}
+      </section>
+
+      <aside class="today-side">
+        <section class="card capture-card">
+          <span class="eyebrow">CAPTURA RÁPIDA</span>
+          <h2>¿Qué pasó?</h2>
+          <p>Convertí una conversación o pendiente en memoria útil.</p>
+          <div class="quick-grid">
+            <button data-action="capture-kind" data-kind="interaction">${icon("note")}<span>Interacción</span></button>
+            <button data-action="capture-kind" data-kind="commitment">${icon("check")}<span>Compromiso</span></button>
+            <button data-action="capture-kind" data-kind="meeting">${icon("calendar")}<span>Reunión</span></button>
+            <button data-action="capture-kind" data-kind="person">${icon("person")}<span>Persona</span></button>
+          </div>
+        </section>
+
+        <section class="card compact-list-card">
+          <div class="section-head"><div><span class="eyebrow">AGENDA</span><h3>Próximo</h3></div><button class="text-btn" data-route="agenda">Ver agenda</button></div>
+          ${meetings.length ? meetings.map(meetingCompact).join("") : `<p class="muted-copy">No hay reuniones próximas.</p>`}
+        </section>
+      </aside>
+    </div>
+
+    <section class="card recent-card">
+      <div class="section-head"><div><span class="eyebrow">MEMORIA</span><h2>Actividad reciente</h2></div><button class="text-btn" data-action="capture-kind" data-kind="interaction">+ Registrar</button></div>
+      ${lastActivity.length ? `<div class="activity-grid">${lastActivity.map(activityCard).join("")}</div>` : emptyState("note", "Sin actividad", "Las interacciones que registres aparecerán acá.")}
+    </section>`;
 }
 
-function handleSignal(index) {
-  const s = signals[index];
-  if (!s) return;
-  if (s.type === "meeting") {
-    openMeetingDrawer("m1");
-    return;
-  }
-  if (s.type === "intro") {
-    openIntroDrawer(s.personId, s.secondaryId);
-    return;
-  }
-  if (s.personId) {
-    const p = getPerson(s.personId);
-    openGenericDrawer(s.action, `
-      <div class="drawer-body">
-        <div class="profile-hero">${avatar(p)}<div><h2>${p.name}</h2><p>${p.role} · ${p.company}</p></div></div>
-        <div class="section-label">CONTEXTO</div>
-        <p class="drawer-text">${s.body}</p>
-        <div class="section-label">BORRADOR DEMO</div>
-        <div class="card card-pad"><p class="drawer-text">Hola ${p.name.split(" ")[0]}, quería retomar nuestra conversación. Estuve avanzando con ORBITA y me acordé de lo que hablamos sobre ${p.shared[0].toLowerCase()}. Si te sirve, te comparto una actualización breve y coordinamos.</p></div>
-        <div class="drawer-actions">
-          <button class="btn" data-person="${p.id}">Ver perfil</button>
-          <button class="btn btn-primary" data-resolve-signal="${index}">${icon("check")} Marcar atendido</button>
+function signalRow(signal) {
+  const person = personById(store, signal.personId);
+  if (!person) return "";
+  const iconName = signal.type === "meeting" ? "calendar" : signal.type === "commitment" ? "check" : signal.type === "followup" ? "clock" : "alert";
+  const action = signal.type === "meeting"
+    ? `<button class="btn btn-small" data-action="brief-meeting" data-id="${esc(signal.entityId)}">Ver brief</button>`
+    : `<button class="btn btn-small" data-action="open-person" data-id="${esc(person.id)}">Abrir</button>`;
+  return `<article class="signal-row"><div class="signal-icon ${signal.tone}">${icon(iconName)}</div><div class="signal-copy"><strong>${esc(signal.title)}</strong><p>${esc(signal.body)}</p><div class="signal-meta"><button class="person-link" data-action="open-person" data-id="${esc(person.id)}">${esc(person.name)}</button><span>·</span><span>${esc(signal.meta)}</span></div></div>${action}</article>`;
+}
+
+function meetingCompact(meeting) {
+  const p = personById(store, meeting.personId);
+  return `<button class="meeting-compact" data-action="brief-meeting" data-id="${esc(meeting.id)}"><div class="date-block"><strong>${esc(new Intl.DateTimeFormat("es-AR", { day: "2-digit" }).format(new Date(meeting.start)))}</strong><span>${esc(new Intl.DateTimeFormat("es-AR", { month: "short" }).format(new Date(meeting.start)).replace(".", ""))}</span></div><div><strong>${esc(meeting.title)}</strong><span>${esc(p?.name || "Sin persona")} · ${esc(new Intl.DateTimeFormat("es-AR", { hour: "2-digit", minute: "2-digit" }).format(new Date(meeting.start)))}</span></div>${icon("arrow", 16)}</button>`;
+}
+
+function activityCard(interaction) {
+  const p = personById(store, interaction.personId);
+  return `<button class="activity-card" data-action="open-person" data-id="${esc(interaction.personId)}"><div class="activity-top"><span class="soft-icon">${icon("note", 15)}</span><span>${esc(formatRelative(interaction.date))}</span></div><strong>${esc(interaction.title)}</strong><p>${esc(interaction.notes || "Sin notas")}</p><div class="activity-person">${p ? avatar(p, "avatar-xs") : ""}<span>${esc(p?.name || "Persona eliminada")}</span></div></button>`;
+}
+
+function peopleView() {
+  const q = ui.peopleQuery.trim().toLowerCase();
+  const people = store.people
+    .filter(p => ui.circleFilter === "Todos" || p.circle === ui.circleFilter)
+    .filter(p => !q || [p.name, p.role, p.company, p.city, p.tags.join(" "), p.relation].join(" ").toLowerCase().includes(q))
+    .sort((a, b) => a.name.localeCompare(b.name, "es"));
+
+  return `
+    ${pageHead("PERSONAS", "Tu red, persona por persona.", "Cada perfil concentra contexto, historial, pendientes y próximos pasos.", `<button class="btn btn-primary" data-action="capture-kind" data-kind="person">${icon("plus")} Nueva persona</button>`)}
+    <section class="toolbar card-flat">
+      <label class="inline-search">${icon("search")}<input id="people-search" value="${esc(ui.peopleQuery)}" placeholder="Buscar nombre, empresa, tag o contexto…" /></label>
+      <div class="filter-chips">${["Todos", "Cercano", "Estratégico", "Activo", "Nuevo"].map(c => `<button class="filter-chip ${ui.circleFilter === c ? "active" : ""}" data-action="people-filter" data-value="${esc(c)}">${esc(c)}</button>`).join("")}</div>
+      <span class="toolbar-count">${people.length} resultado${people.length === 1 ? "" : "s"}</span>
+    </section>
+    ${people.length ? `<div class="people-list">${people.map(personRow).join("")}</div>` : emptyState("search", "No encontré personas", "Probá otro filtro o agregá una persona nueva.", `<button class="btn btn-primary" data-action="capture-kind" data-kind="person">Agregar persona</button>`)}`;
+}
+
+function personRow(person) {
+  const last = lastInteraction(store, person.id);
+  const rel = relationshipState(store, person);
+  const commitments = openCommitmentsFor(store, person.id).length;
+  return `<article class="person-row" data-action="open-person" data-id="${esc(person.id)}" tabindex="0">
+    <div class="person-main">${avatar(person)}<div><strong>${esc(person.name)}</strong><span>${esc(personMeta(person))}</span></div></div>
+    <div class="person-cell-secondary"><span>Último registro</span><strong>${esc(last ? formatRelative(last.date) : "Sin historial")}</strong></div>
+    <div class="person-cell-secondary"><span>Pendientes</span><strong>${commitments}</strong></div>
+    <div>${circlePill(person.circle)}</div>
+    <div>${statePill(rel)}</div>
+    <button class="icon-btn row-open" aria-label="Abrir ${esc(person.name)}" data-action="open-person" data-id="${esc(person.id)}">${icon("arrow")}</button>
+  </article>`;
+}
+
+function networkView() {
+  const people = store.people.filter(p => ui.networkFilter === "Todos" || p.circle === ui.networkFilter);
+  const circles = ["Cercano", "Estratégico", "Activo", "Nuevo"];
+  const radii = { Cercano: 14, "Estratégico": 25, Activo: 36, Nuevo: 46 };
+  const grouped = Object.fromEntries(circles.map(c => [c, people.filter(p => p.circle === c)]));
+  const nodes = circles.flatMap(circle => grouped[circle].map((p, index, arr) => {
+    const angle = ((Math.PI * 2) / Math.max(arr.length, 1)) * index - Math.PI / 2 + circles.indexOf(circle) * 0.4;
+    const r = radii[circle];
+    const left = 50 + Math.cos(angle) * r;
+    const top = 50 + Math.sin(angle) * r;
+    return `<button class="network-node circle-node-${circle.toLowerCase().replaceAll("é", "e")}" style="left:${left}%;top:${top}%" data-action="open-person" data-id="${esc(p.id)}"><span class="node-avatar">${esc(initials(p.name))}</span><span class="node-label">${esc(p.name.split(" ")[0])}</span></button>`;
+  })).join("");
+
+  return `
+    ${pageHead("RED", "Distancia con significado.", "La posición representa el círculo que vos definís; no es un score automático.", `<button class="btn btn-ghost" data-action="capture-kind" data-kind="person">${icon("plus")} Persona</button>`)}
+    <div class="network-layout">
+      <section class="card network-card">
+        <div class="network-toolbar"><div class="filter-chips">${["Todos", ...circles].map(c => `<button class="filter-chip ${ui.networkFilter === c ? "active" : ""}" data-action="network-filter" data-value="${esc(c)}">${esc(c)}</button>`).join("")}</div><span class="muted-copy">${people.length} visibles</span></div>
+        <div class="orbit-map">
+          <div class="orbit-ring ring-1"><span>Cercano</span></div>
+          <div class="orbit-ring ring-2"><span>Estratégico</span></div>
+          <div class="orbit-ring ring-3"><span>Activo</span></div>
+          <div class="orbit-ring ring-4"><span>Nuevo</span></div>
+          <div class="network-center"><img src="./assets/orbita-mark.svg" alt=""/><strong>YO</strong></div>
+          ${nodes}
         </div>
-      </div>`);
-    drawerContent.querySelector("[data-resolve-signal]")?.addEventListener("click", () => {
-      state.resolvedSignals.add(index);
-      closeDrawer();
-      toast("Señal marcada como atendida", "Radar actualizado");
-      renderView(state.view);
-    });
-    drawerContent.querySelector("[data-person]")?.addEventListener("click", () => openPersonDrawer(p.id));
-  }
+      </section>
+      <aside class="network-aside">
+        <section class="card"><span class="eyebrow">CÍRCULOS</span><h3>Una decisión humana</h3><p class="muted-copy">ORBITA no decide quién “vale más”. Vos definís qué relaciones son cercanas, estratégicas, activas o nuevas. El sistema usa esa intención para ordenar contexto.</p><div class="legend-list">${circles.map(c => `<div><span class="legend-dot ${c.toLowerCase().replaceAll("é", "e")}"></span><strong>${c}</strong><span>${store.people.filter(p => p.circle === c).length}</span></div>`).join("")}</div></section>
+        <section class="card"><span class="eyebrow">REGLA</span><h3>Cadencia, no puntuación</h3><p class="muted-copy">Cada persona tiene una cadencia objetivo. Si pasa más tiempo del elegido sin interacción, ORBITA la trae a “Hoy”.</p></section>
+      </aside>
+    </div>`;
 }
 
-function openPersonDrawer(id) {
-  const p = getPerson(id);
-  if (!p) return;
-  openGenericDrawer("Perfil relacional", `
-    <div class="drawer-body">
-      <div class="profile-hero">
-        ${avatar(p)}
-        <div><h2>${p.name}</h2><p>${p.role} · ${p.company} · ${p.city}</p></div>
-        <div class="profile-score"><strong>${p.strength}</strong><span>FUERZA DEMO</span></div>
-      </div>
-      <div class="tag-row" style="margin-top:13px">${p.tags.map(t => `<span class="tag">${t}</span>`).join("")}</div>
-      <div class="section-label">RELACIÓN</div>
-      <p class="drawer-text">${p.relation}</p>
-      <div class="section-label">ÚLTIMO CONTEXTO</div>
-      <div class="card card-pad"><p class="drawer-text">${p.lastNote}</p></div>
-      <div class="section-label">COMPROMISOS</div>
-      <div class="fact-list">${p.commitments.length ? p.commitments.map(x => `<div class="fact-row">${x}</div>`).join("") : `<div class="muted" style="font-size:10px">Sin compromisos abiertos.</div>`}</div>
-      <div class="section-label">OPORTUNIDADES</div>
-      <div class="fact-list">${p.opportunities.map(x => `<div class="fact-row">${x}</div>`).join("")}</div>
-      <div class="section-label">TEMAS COMPARTIDOS</div>
-      <div class="tag-row">${p.shared.map(t => `<span class="tag">${t}</span>`).join("")}</div>
-      <div class="drawer-actions">
-        <button class="btn" data-toast="Historial completo: placeholder.">${icon("memory")} Ver historia</button>
-        <button class="btn btn-primary" data-draft-person="${p.id}">${icon("mail")} Preparar contacto</button>
-      </div>
-    </div>`);
-  drawerContent.querySelector("[data-draft-person]")?.addEventListener("click", () => {
-    toast(`Borrador preparado para ${p.name.split(" ")[0]}`, "Acción demo");
-  });
-  drawerContent.querySelectorAll("[data-toast]").forEach(btn => btn.addEventListener("click", () => toast(btn.dataset.toast)));
+function agendaView() {
+  const meetings = upcomingMeetings(store);
+  const commitments = store.commitments.filter(c => c.status !== "done").sort((a, b) => (a.dueDate || "9999").localeCompare(b.dueDate || "9999"));
+  return `
+    ${pageHead("AGENDA", "Reuniones y compromisos.", "Lo temporal vive en un solo lugar.", `<button class="btn btn-primary" data-action="capture-kind" data-kind="meeting">${icon("plus")} Nueva reunión</button>`)}
+    <div class="agenda-grid">
+      <section class="card agenda-section"><div class="section-head"><div><span class="eyebrow">REUNIONES</span><h2>Próximas</h2></div><span class="section-count">${meetings.length}</span></div>${meetings.length ? `<div class="agenda-list">${meetings.map(meetingRow).join("")}</div>` : emptyState("calendar", "Agenda libre", "Agendá una reunión manualmente para generar contexto previo.", `<button class="btn btn-small" data-action="capture-kind" data-kind="meeting">Agendar</button>`)}</section>
+      <section class="card agenda-section"><div class="section-head"><div><span class="eyebrow">COMPROMISOS</span><h2>Pendientes</h2></div><button class="text-btn" data-action="capture-kind" data-kind="commitment">+ Agregar</button></div>${commitments.length ? `<div class="commitment-list">${commitments.map(commitmentRow).join("")}</div>` : emptyState("check", "Nada pendiente", "Los compromisos abiertos aparecerán acá.")}</section>
+    </div>`;
 }
 
-function openMeetingDrawer(id) {
-  const m = meetings.find(x => x.id === id);
-  if (!m) return;
-  const p = getPerson(m.personId);
-  openGenericDrawer("Meeting Brief", `
-    <div class="drawer-body">
-      <div class="eyebrow">${m.date.toUpperCase()} · ${m.time} · ${m.duration}</div>
-      <div class="profile-hero" style="margin-top:12px">
-        ${avatar(p)}<div><h2>${p.name}</h2><p>${p.role} · ${p.company} · ${m.mode}</p></div>
-      </div>
-      <div class="section-label">OBJETIVO</div>
-      <p class="drawer-text">${m.objective}</p>
-      <div class="section-label">HISTORIA RELEVANTE</div>
-      <div class="card card-pad"><p class="drawer-text">${p.relation} ${p.lastNote}</p></div>
-      <div class="section-label">PENDIENTES</div>
-      <div class="fact-list">${p.commitments.length ? p.commitments.map(x => `<div class="fact-row">${x}</div>`).join("") : `<div class="muted" style="font-size:10px">Sin pendientes registrados.</div>`}</div>
-      <div class="section-label">ORBITA SUGIERE</div>
-      <div class="fact-list">${m.suggested.map(x => `<div class="fact-row">${x}</div>`).join("")}</div>
-      <div class="section-label">EVITAR</div>
-      <p class="drawer-text">${m.avoid}</p>
-      <div class="drawer-actions">
-        <button class="btn" data-toast="Brief copiado · demo.">Copiar brief</button>
-        <button class="btn btn-primary" data-toast="Modo reunión activado · placeholder.">${icon("spark")} Modo reunión</button>
-      </div>
-    </div>`);
-  drawerContent.querySelectorAll("[data-toast]").forEach(btn => btn.addEventListener("click", () => toast(btn.dataset.toast)));
+function meetingRow(meeting) {
+  const p = personById(store, meeting.personId);
+  return `<article class="agenda-row"><div class="agenda-date"><strong>${esc(new Intl.DateTimeFormat("es-AR", { day: "2-digit" }).format(new Date(meeting.start)))}</strong><span>${esc(new Intl.DateTimeFormat("es-AR", { month: "short" }).format(new Date(meeting.start)).replace(".", ""))}</span></div><div class="agenda-main"><strong>${esc(meeting.title)}</strong><span>${esc(formatDateTime(meeting.start))} · ${meeting.durationMin} min</span><button class="person-link" data-action="open-person" data-id="${esc(meeting.personId)}">${esc(p?.name || "Sin persona")}</button></div><div class="agenda-actions"><button class="btn btn-small" data-action="brief-meeting" data-id="${esc(meeting.id)}">${icon("brief", 15)} Brief</button><button class="icon-btn" data-action="edit-meeting" data-id="${esc(meeting.id)}" aria-label="Editar reunión">${icon("edit", 16)}</button></div></article>`;
 }
 
-function openIntroDrawer(aId, bId) {
-  const a = getPerson(aId), b = getPerson(bId);
-  if (!a || !b) return;
-  openGenericDrawer("Conexión sugerida", `
-    <div class="drawer-body">
-      <div class="connection-people" style="justify-content:center;margin:7px 0 19px">
-        <div class="connection-pair">${avatar(a)}${avatar(b)}</div>
-      </div>
-      <h2 style="text-align:center;font-size:18px;margin:0">${a.name.split(" ")[0]} ↔ ${b.name.split(" ")[0]}</h2>
-      <p class="drawer-text" style="text-align:center;margin-top:7px">ORBITA detectó contexto suficiente para evaluar una introducción.</p>
-      <div class="section-label">POR QUÉ AHORA</div>
-      <div class="card card-pad"><p class="drawer-text">${connections.find(c => (c.a===aId&&c.b===bId)||(c.a===bId&&c.b===aId))?.reason || "Existe una complementariedad relevante en este momento."}</p></div>
-      <div class="section-label">BORRADOR DE INTRO</div>
-      <div class="card card-pad">
-        <p class="drawer-text">Hola ${a.name.split(" ")[0]} y ${b.name.split(" ")[0]}, pensé en conectarlos porque hay una intersección muy concreta entre lo que ambos están trabajando. Creo que vale la pena que tengan una conversación breve; les dejo a ustedes seguir desde acá.</p>
-      </div>
-      <div class="drawer-actions">
-        <button class="btn" data-toast="Conexión descartada · demo.">Descartar</button>
-        <button class="btn btn-primary" data-toast="Intro preparada · demo.">${icon("mail")} Preparar intro</button>
-      </div>
-    </div>`);
-  drawerContent.querySelectorAll("[data-toast]").forEach(btn => btn.addEventListener("click", () => toast(btn.dataset.toast)));
+function commitmentRow(c) {
+  const p = personById(store, c.personId);
+  const overdue = c.dueDate && new Date(`${c.dueDate}T23:59:59`) < new Date();
+  return `<article class="commitment-row"><button class="check-btn" data-action="toggle-commitment" data-id="${esc(c.id)}" aria-label="Completar compromiso">${icon("check", 15)}</button><div><strong>${esc(c.title)}</strong><span>${esc(p?.name || "Sin persona")} · ${c.dueDate ? formatDate(c.dueDate) : "Sin fecha"}</span></div>${overdue ? `<span class="overdue-label">Vencido</span>` : ""}<button class="icon-btn" data-action="edit-commitment" data-id="${esc(c.id)}" aria-label="Editar compromiso">${icon("edit", 16)}</button></article>`;
 }
 
-function openGenericDrawer(title, body) {
+function dataView() {
+  const bytes = new Blob([JSON.stringify(store)]).size;
+  return `
+    ${pageHead("DATOS", "Tu información, bajo tu control.", "En esta versión todo se carga manualmente y se guarda localmente en este navegador.")}
+    <div class="data-grid">
+      <section class="card data-hero"><div class="data-icon">${icon("database", 28)}</div><div><span class="eyebrow">ALMACENAMIENTO ACTUAL</span><h2>Local-first</h2><p>Ningún dato de esta maqueta se envía a un servidor. Exportá un backup regularmente si querés conservarlo entre navegadores o equipos.</p></div><div class="data-stat"><strong>${(bytes / 1024).toFixed(1)} KB</strong><span>guardados</span></div></section>
+
+      <section class="card"><div class="section-head"><div><span class="eyebrow">EXPORTAR</span><h2>Sacá tus datos</h2></div></div><div class="export-list">
+        <button data-action="export-json"><span class="export-icon">${icon("download")}</span><div><strong>Backup completo</strong><span>JSON · reimportable en ORBITA</span></div>${icon("arrow",16)}</button>
+        <button data-action="export-csv"><span class="export-icon">${icon("download")}</span><div><strong>Personas</strong><span>CSV · abre en Excel / Sheets</span></div>${icon("arrow",16)}</button>
+        <button data-action="export-report"><span class="export-icon">${icon("download")}</span><div><strong>Informe de red</strong><span>Markdown · lectura humana</span></div>${icon("arrow",16)}</button>
+      </div></section>
+
+      <section class="card"><div class="section-head"><div><span class="eyebrow">IMPORTAR</span><h2>Restaurar un backup</h2></div></div><p class="muted-copy">Importá un JSON exportado por ORBITA. Antes de reemplazar el estado actual validamos la estructura básica.</p><button class="btn btn-ghost full-btn" data-action="import-json">${icon("upload")} Elegir archivo JSON</button></section>
+
+      <section class="card"><div class="section-head"><div><span class="eyebrow">PERFIL</span><h2>Tu espacio</h2></div><button class="text-btn" data-action="edit-profile">Editar</button></div><dl class="profile-dl"><div><dt>Nombre</dt><dd>${esc(store.profile.name)}</dd></div><div><dt>Rol</dt><dd>${esc(store.profile.role)}</dd></div><div><dt>Foco</dt><dd>${esc(store.profile.focus)}</dd></div></dl></section>
+
+      <section class="card danger-card"><div><span class="eyebrow">MANTENIMIENTO</span><h2>Reiniciar datos</h2><p class="muted-copy">Podés volver a la demo inicial o empezar desde cero. Estas acciones reemplazan el estado guardado.</p></div><div class="danger-actions"><button class="btn btn-ghost" data-action="reset-demo">${icon("refresh")} Restaurar demo</button><button class="btn btn-danger" data-action="erase-all">${icon("trash")} Empezar vacío</button></div></section>
+    </div>`;
+}
+
+function openPersonDrawer(personId) {
+  const person = personById(store, personId);
+  if (!person) return toast("La persona ya no existe.", "warn");
+  const interactions = interactionsFor(store, person.id);
+  const commitments = store.commitments.filter(c => c.personId === person.id);
+  const opportunities = store.opportunities.filter(o => o.personId === person.id);
+  const personMeetings = store.meetings.filter(m => m.personId === person.id).sort((a,b) => new Date(b.start) - new Date(a.start));
+  const rel = relationshipState(store, person);
+  const nextMeeting = upcomingMeetings(store).find(m => m.personId === person.id);
+
   drawerContent.innerHTML = `
-    <div class="drawer-header"><strong>${title}</strong><button class="icon-btn" data-close-drawer aria-label="Cerrar">${icon("close")}</button></div>
-    ${body}`;
+    <div class="drawer-head"><button class="icon-btn drawer-close" data-action="close-drawer" aria-label="Cerrar">${icon("close")}</button><div class="drawer-person">${avatar(person, "avatar-lg")}<div><div class="drawer-title-line"><h2>${esc(person.name)}</h2>${circlePill(person.circle)}</div><p>${esc(personMeta(person))}${person.city ? ` · ${esc(person.city)}` : ""}</p></div></div><div class="drawer-actions"><button class="btn btn-ghost" data-action="edit-person" data-id="${esc(person.id)}">${icon("edit")} Editar</button><button class="btn btn-primary" data-action="capture-for-person" data-id="${esc(person.id)}">${icon("plus")} Registrar</button></div></div>
+
+    <div class="drawer-body">
+      <section class="relationship-strip"><div><span>Estado</span>${statePill(rel)}</div><div><span>Cadencia</span><strong>${person.cadenceDays} días</strong></div><div><span>Último registro</span><strong>${esc(interactions[0] ? formatRelative(interactions[0].date) : "Sin historial")}</strong></div><div><span>Próximo follow-up</span><strong>${esc(person.nextFollowUp ? formatDate(person.nextFollowUp) : "Sin fecha")}</strong></div></section>
+
+      ${nextMeeting ? `<section class="brief-banner"><div><span class="eyebrow">PRÓXIMA REUNIÓN</span><strong>${esc(nextMeeting.title)}</strong><span>${esc(formatDateTime(nextMeeting.start))}</span></div><button class="btn btn-small" data-action="brief-meeting" data-id="${esc(nextMeeting.id)}">Abrir brief</button></section>` : ""}
+
+      <section class="drawer-section"><div class="section-head"><div><span class="eyebrow">CONTEXTO</span><h3>Qué importa de esta relación</h3></div></div><p class="context-copy">${esc(person.relation || "Todavía no agregaste contexto relacional.")}</p>${person.tags.length ? `<div class="tag-list">${person.tags.map(t => `<span>${esc(t)}</span>`).join("")}</div>` : ""}${person.notes ? `<div class="private-note"><span>NOTA</span><p>${esc(person.notes)}</p></div>` : ""}</section>
+
+      <section class="drawer-section"><div class="section-head"><div><span class="eyebrow">COMPROMISOS</span><h3>Pendientes y cumplidos</h3></div><button class="text-btn" data-action="capture-kind" data-kind="commitment" data-person-id="${esc(person.id)}">+ Agregar</button></div>${commitments.length ? `<div class="mini-list">${commitments.map(c => `<div class="mini-row ${c.status === "done" ? "done" : ""}"><button class="check-btn ${c.status === "done" ? "checked" : ""}" data-action="toggle-commitment" data-id="${esc(c.id)}">${icon("check",14)}</button><div><strong>${esc(c.title)}</strong><span>${c.dueDate ? formatDate(c.dueDate) : "Sin fecha"}</span></div><button class="icon-btn" data-action="edit-commitment" data-id="${esc(c.id)}">${icon("edit",15)}</button></div>`).join("")}</div>` : `<p class="muted-copy">Sin compromisos registrados.</p>`}</section>
+
+      <section class="drawer-section"><div class="section-head"><div><span class="eyebrow">OPORTUNIDADES</span><h3>Posibilidades abiertas</h3></div><button class="text-btn" data-action="capture-kind" data-kind="opportunity" data-person-id="${esc(person.id)}">+ Agregar</button></div>${opportunities.length ? `<div class="opportunity-list">${opportunities.map(o => `<button data-action="edit-opportunity" data-id="${esc(o.id)}"><div><strong>${esc(o.title)}</strong><span>${esc(o.notes || "Sin notas")}</span></div><span class="stage-pill">${esc(o.stage)}</span></button>`).join("")}</div>` : `<p class="muted-copy">Sin oportunidades registradas.</p>`}</section>
+
+      <section class="drawer-section"><div class="section-head"><div><span class="eyebrow">REUNIONES</span><h3>Agenda de esta relación</h3></div><button class="text-btn" data-action="capture-kind" data-kind="meeting" data-person-id="${esc(person.id)}">+ Agendar</button></div>${personMeetings.length ? `<div class="opportunity-list">${personMeetings.map(m => `<button data-action="edit-meeting" data-id="${esc(m.id)}"><div><strong>${esc(m.title)}</strong><span>${esc(formatDateTime(m.start))} · ${m.durationMin} min</span></div><span class="stage-pill">${m.status === "done" ? "Realizada" : "Próxima"}</span></button>`).join("")}</div>` : `<p class="muted-copy">Sin reuniones registradas.</p>`}</section>
+
+      <section class="drawer-section"><div class="section-head"><div><span class="eyebrow">HISTORIAL</span><h3>Interacciones</h3></div><button class="text-btn" data-action="capture-kind" data-kind="interaction" data-person-id="${esc(person.id)}">+ Registrar</button></div>${interactions.length ? `<div class="timeline">${interactions.map(i => `<article><div class="timeline-dot"></div><div class="timeline-date">${esc(formatDate(i.date))}</div><div class="timeline-content"><div class="timeline-title"><strong>${esc(i.title)}</strong><span>${esc(i.type)}</span></div>${i.notes ? `<p>${esc(i.notes)}</p>` : ""}<button class="text-btn subtle" data-action="edit-interaction" data-id="${esc(i.id)}">Editar</button></div></article>`).join("")}</div>` : `<p class="muted-copy">Todavía no registraste interacciones.</p>`}</section>
+
+      <section class="drawer-section contact-section"><div class="section-head"><div><span class="eyebrow">CONTACTO</span><h3>Datos básicos</h3></div></div><div class="contact-grid">${person.email ? `<a href="mailto:${esc(person.email)}">${icon("mail")}<span>${esc(person.email)}</span></a>` : `<span>${icon("mail")}<span>Sin email</span></span>`}${person.phone ? `<a href="tel:${esc(person.phone)}">${icon("phone")}<span>${esc(person.phone)}</span></a>` : `<span>${icon("phone")}<span>Sin teléfono</span></span>`}${person.linkedin ? `<a href="${esc(safeExternalUrl(person.linkedin))}" target="_blank" rel="noreferrer">${icon("external")}<span>LinkedIn</span></a>` : `<span>${icon("external")}<span>Sin LinkedIn</span></span>`}</div></section>
+
+      <section class="drawer-danger"><button class="text-danger" data-action="delete-person" data-id="${esc(person.id)}">${icon("trash",15)} Eliminar persona y sus registros</button></section>
+    </div>`;
+  openDrawer();
+}
+
+function openMeetingBrief(meetingId) {
+  const brief = buildMeetingBrief(store, meetingId);
+  if (!brief) return toast("No pude construir el brief.", "warn");
+  const { meeting, person, interactions, commitments, opportunities, relationship, context, suggestedFocus } = brief;
+  drawerContent.innerHTML = `
+    <div class="drawer-head"><button class="icon-btn drawer-close" data-action="close-drawer">${icon("close")}</button><div><span class="eyebrow">MEETING BRIEF</span><h2>${esc(meeting.title)}</h2><p>${esc(formatDateTime(meeting.start))} · ${meeting.durationMin} min</p></div><div class="drawer-actions"><button class="btn btn-ghost" data-action="edit-meeting" data-id="${esc(meeting.id)}">${icon("edit")} Editar</button></div></div>
+    <div class="drawer-body brief-body">
+      <section class="brief-person">${avatar(person, "avatar-lg")}<div><strong>${esc(person.name)}</strong><span>${esc(personMeta(person))}</span></div>${statePill(relationship)}</section>
+      <section class="brief-focus"><span class="eyebrow">FOCO SUGERIDO</span><h3>${esc(suggestedFocus)}</h3><p>Esta sugerencia sale de tus compromisos y oportunidades abiertas; no de una inferencia externa.</p></section>
+      <section class="drawer-section"><span class="eyebrow">CONTEXTO RELACIONAL</span><p class="context-copy">${esc(context)}</p></section>
+      <div class="brief-columns"><section class="drawer-section"><div class="section-head"><div><span class="eyebrow">PENDIENTES</span><h3>Compromisos</h3></div></div>${commitments.length ? commitments.map(c => `<div class="brief-item"><span class="brief-bullet"></span><div><strong>${esc(c.title)}</strong><span>${c.dueDate ? formatDate(c.dueDate) : "Sin fecha"}</span></div></div>`).join("") : `<p class="muted-copy">Sin compromisos abiertos.</p>`}</section><section class="drawer-section"><div class="section-head"><div><span class="eyebrow">POSIBILIDADES</span><h3>Oportunidades</h3></div></div>${opportunities.length ? opportunities.map(o => `<div class="brief-item"><span class="brief-bullet violet"></span><div><strong>${esc(o.title)}</strong><span>${esc(o.stage)}</span></div></div>`).join("") : `<p class="muted-copy">Sin oportunidades abiertas.</p>`}</section></div>
+      <section class="drawer-section"><div class="section-head"><div><span class="eyebrow">ÚLTIMOS REGISTROS</span><h3>Historia reciente</h3></div></div>${interactions.length ? interactions.map(i => `<div class="brief-history"><span>${esc(formatDate(i.date))}</span><div><strong>${esc(i.title)}</strong><p>${esc(i.notes || "Sin notas")}</p></div></div>`).join("") : `<p class="muted-copy">Sin historial todavía.</p>`}</section>
+      ${meeting.notes ? `<section class="drawer-section"><span class="eyebrow">NOTA DE LA REUNIÓN</span><p class="context-copy">${esc(meeting.notes)}</p></section>` : ""}
+      <div class="drawer-footer-actions"><button class="btn btn-primary" data-action="capture-kind" data-kind="interaction" data-person-id="${esc(person.id)}">${icon("note")} Registrar resultado</button><button class="btn btn-ghost" data-action="done-meeting" data-id="${esc(meeting.id)}">${icon("check")} Marcar realizada</button></div>
+    </div>`;
+  openDrawer();
+}
+
+function openCapture(personId = "") {
+  ui.capturePersonId = personId;
+  ui.captureKind = "";
+  modalContent.innerHTML = `
+    <div class="modal-head"><div><span class="eyebrow">CAPTURAR</span><h2>¿Qué querés registrar?</h2><p>Elegí el tipo de información. Todo se puede editar después.</p></div><button class="icon-btn" data-action="close-modal">${icon("close")}</button></div>
+    <div class="capture-types">
+      ${captureType("person", "person", "Persona", "Alguien que querés recordar con contexto")}
+      ${captureType("interaction", "note", "Interacción", "Reunión, mensaje, llamada, café o nota")}
+      ${captureType("commitment", "check", "Compromiso", "Algo que vos o la relación dejó pendiente")}
+      ${captureType("meeting", "calendar", "Reunión", "Un encuentro futuro que querés preparar")}
+      ${captureType("opportunity", "spark", "Oportunidad", "Una posibilidad que vale la pena seguir")}
+    </div>`;
+  openModal();
+}
+
+function captureType(kind, iconName, title, body) {
+  return `<button class="capture-type" data-action="capture-kind" data-kind="${kind}" ${ui.capturePersonId ? `data-person-id="${esc(ui.capturePersonId)}"` : ""}><span>${icon(iconName,22)}</span><div><strong>${esc(title)}</strong><p>${esc(body)}</p></div>${icon("arrow",16)}</button>`;
+}
+
+function personOptions(selected = "") {
+  return `<option value="">Elegí una persona</option>${[...store.people].sort((a,b)=>a.name.localeCompare(b.name,"es")).map(p => `<option value="${esc(p.id)}" ${p.id === selected ? "selected" : ""}>${esc(p.name)}${p.company ? ` · ${esc(p.company)}` : ""}</option>`).join("")}`;
+}
+
+function localDateTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 16);
+}
+
+function formShell(kind, title, subtitle, fields, id = "") {
+  return `<div class="modal-head"><div><span class="eyebrow">${id ? "EDITAR" : "NUEVO REGISTRO"}</span><h2>${esc(title)}</h2><p>${esc(subtitle)}</p></div><button class="icon-btn" type="button" data-action="close-modal">${icon("close")}</button></div><form class="entity-form" id="entity-form" data-kind="${esc(kind)}" data-id="${esc(id)}">${fields}<div class="form-footer">${id && kind !== "profile" ? `<button class="text-danger form-delete" type="button" data-action="delete-entity" data-kind="${esc(kind)}" data-id="${esc(id)}">${icon("trash",15)} Eliminar</button>` : `<span></span>`}<div><button class="btn btn-ghost" type="button" data-action="close-modal">Cancelar</button><button class="btn btn-primary" type="submit">Guardar</button></div></div></form>`;
+}
+
+function field(label, name, value = "", opts = {}) {
+  const { type = "text", required = false, placeholder = "", wide = false, hint = "", min = "", max = "" } = opts;
+  return `<label class="form-field ${wide ? "wide" : ""}"><span>${esc(label)}${required ? " *" : ""}</span><input type="${esc(type)}" name="${esc(name)}" value="${esc(value)}" ${required ? "required" : ""} ${placeholder ? `placeholder="${esc(placeholder)}"` : ""} ${min !== "" ? `min="${esc(min)}"` : ""} ${max !== "" ? `max="${esc(max)}"` : ""}/>${hint ? `<small>${esc(hint)}</small>` : ""}</label>`;
+}
+
+function textareaField(label, name, value = "", placeholder = "", wide = true) {
+  return `<label class="form-field ${wide ? "wide" : ""}"><span>${esc(label)}</span><textarea name="${esc(name)}" rows="4" placeholder="${esc(placeholder)}">${esc(value)}</textarea></label>`;
+}
+
+function selectField(label, name, options, selected = "", wide = false) {
+  return `<label class="form-field ${wide ? "wide" : ""}"><span>${esc(label)}</span><select name="${esc(name)}">${options.map(o => { const value = typeof o === "string" ? o : o.value; const text = typeof o === "string" ? o : o.label; return `<option value="${esc(value)}" ${value === selected ? "selected" : ""}>${esc(text)}</option>`; }).join("")}</select></label>`;
+}
+
+function personSelectField(selected = "") {
+  return `<label class="form-field wide"><span>Persona *</span><select name="personId" required>${personOptions(selected)}</select></label>`;
+}
+
+function openEntityForm(kind, id = "", presetPersonId = "") {
+  closeDrawer(false);
+  let html = "";
+  if (kind === "person") {
+    const p = id ? personById(store, id) : null;
+    html = formShell(kind, p ? p.name : "Nueva persona", "Guardá solo lo que te resulte útil. Nada es obligatorio salvo el nombre.", `
+      <div class="form-grid">
+        ${field("Nombre", "name", p?.name, { required: true, placeholder: "Nombre y apellido" })}
+        ${field("Rol", "role", p?.role, { placeholder: "Founder, inversor, diseñador…" })}
+        ${field("Empresa / proyecto", "company", p?.company)}
+        ${field("Ciudad", "city", p?.city)}
+        ${field("Email", "email", p?.email, { type: "email" })}
+        ${field("Teléfono", "phone", p?.phone)}
+        ${field("LinkedIn / URL", "linkedin", p?.linkedin, { type: "url" })}
+        ${selectField("Círculo", "circle", ["Cercano", "Estratégico", "Activo", "Nuevo"], p?.circle || "Activo")}
+        ${field("Cadencia deseada (días)", "cadenceDays", p?.cadenceDays || 30, { type: "number", min: 1, max: 365, hint: "Cuánto tiempo querés dejar pasar antes de retomar." })}
+        ${field("Próximo follow-up", "nextFollowUp", p?.nextFollowUp || "", { type: "date" })}
+        ${field("Tags", "tags", p?.tags?.join(", ") || "", { wide: true, placeholder: "IA, fintech, comunidad…" })}
+        ${textareaField("Contexto relacional", "relation", p?.relation || "", "¿Quién es para vos? ¿Qué une esta relación? ¿Qué conviene recordar?")}
+        ${textareaField("Nota privada", "notes", p?.notes || "", "Información que querés tener a mano.")}
+      </div>`, id);
+  } else if (kind === "interaction") {
+    const entity = id ? store.interactions.find(x => x.id === id) : null;
+    html = formShell(kind, entity ? "Editar interacción" : "Registrar interacción", "Una buena memoria relacional empieza por registrar qué pasó, no por escribir mucho.", `<div class="form-grid">
+      ${personSelectField(entity?.personId || presetPersonId)}
+      ${selectField("Tipo", "type", ["Reunión", "Mensaje", "Llamada", "Café", "Evento", "Nota"], entity?.type || "Reunión")}
+      ${field("Fecha y hora", "date", localDateTime(entity?.date || new Date().toISOString()), { type: "datetime-local", required: true })}
+      ${field("Título", "title", entity?.title || "", { required: true, wide: true, placeholder: "Qué pasó en una frase" })}
+      ${textareaField("Notas", "notes", entity?.notes || "", "Decisiones, contexto, temas o próximos pasos.")}
+    </div>`, id);
+  } else if (kind === "commitment") {
+    const entity = id ? store.commitments.find(x => x.id === id) : null;
+    html = formShell(kind, entity ? "Editar compromiso" : "Nuevo compromiso", "Un pendiente concreto que no querés perder.", `<div class="form-grid">
+      ${personSelectField(entity?.personId || presetPersonId)}
+      ${field("Compromiso", "title", entity?.title || "", { required: true, wide: true, placeholder: "Ej. Enviar presentación" })}
+      ${field("Fecha límite", "dueDate", entity?.dueDate || "", { type: "date" })}
+      ${selectField("Estado", "status", [{value:"open",label:"Pendiente"},{value:"done",label:"Cumplido"}], entity?.status || "open")}
+    </div>`, id);
+  } else if (kind === "opportunity") {
+    const entity = id ? store.opportunities.find(x => x.id === id) : null;
+    html = formShell(kind, entity ? "Editar oportunidad" : "Nueva oportunidad", "Registrá una posibilidad sin convertir la relación en un pipeline de ventas.", `<div class="form-grid">
+      ${personSelectField(entity?.personId || presetPersonId)}
+      ${field("Oportunidad", "title", entity?.title || "", { required: true, wide: true, placeholder: "Qué posibilidad existe" })}
+      ${selectField("Etapa", "stage", ["Idea", "Explorando", "Activa", "Cerrada"], entity?.stage || "Idea")}
+      ${textareaField("Notas", "notes", entity?.notes || "", "Por qué importa, qué falta validar, próximo paso.")}
+    </div>`, id);
+  } else if (kind === "meeting") {
+    const entity = id ? store.meetings.find(x => x.id === id) : null;
+    const future = new Date(); future.setHours(future.getHours() + 1, 0, 0, 0);
+    html = formShell(kind, entity ? "Editar reunión" : "Nueva reunión", "Agendala manualmente para que ORBITA pueda prepararte el contexto.", `<div class="form-grid">
+      ${personSelectField(entity?.personId || presetPersonId)}
+      ${field("Título", "title", entity?.title || "", { required: true, wide: true, placeholder: "Ej. Café de seguimiento" })}
+      ${field("Fecha y hora", "start", localDateTime(entity?.start || future.toISOString()), { type: "datetime-local", required: true })}
+      ${field("Duración (min)", "durationMin", entity?.durationMin || 30, { type: "number", min: 5, max: 480 })}
+      ${selectField("Estado", "status", [{value:"upcoming",label:"Próxima"},{value:"done",label:"Realizada"}], entity?.status || "upcoming")}
+      ${textareaField("Objetivo / nota", "notes", entity?.notes || "", "Qué querés conversar o recordar antes de entrar.")}
+    </div>`, id);
+  } else if (kind === "profile") {
+    html = formShell(kind, "Tu espacio", "Estos datos solo personalizan la experiencia local.", `<div class="form-grid">
+      ${field("Nombre del espacio", "name", store.profile.name, { required: true })}
+      ${field("Rol", "role", store.profile.role)}
+      ${field("Foco", "focus", store.profile.focus, { wide: true })}
+    </div>`, "profile");
+  }
+  modalContent.innerHTML = html;
+  openModal();
+}
+
+function submitEntityForm(form) {
+  const data = Object.fromEntries(new FormData(form).entries());
+  const kind = form.dataset.kind;
+  const id = form.dataset.id;
+  if (kind === "person") {
+    const payload = {
+      id: id || makeId("p"), name: data.name.trim(), role: data.role.trim(), company: data.company.trim(), city: data.city.trim(), email: data.email.trim(), phone: data.phone.trim(), linkedin: data.linkedin.trim(), circle: data.circle, cadenceDays: Number(data.cadenceDays || 30), nextFollowUp: data.nextFollowUp || "", tags: data.tags.split(",").map(x => x.trim()).filter(Boolean), relation: data.relation.trim(), notes: data.notes.trim(), createdAt: id ? personById(store,id)?.createdAt : new Date().toISOString()
+    };
+    if (id) store.people = store.people.map(p => p.id === id ? payload : p); else store.people.push(payload);
+  } else if (kind === "interaction") {
+    const payload = { id: id || makeId("i"), personId: data.personId, type: data.type, date: new Date(data.date).toISOString(), title: data.title.trim(), notes: data.notes.trim(), source: "manual" };
+    if (id) store.interactions = store.interactions.map(x => x.id === id ? payload : x); else store.interactions.push(payload);
+  } else if (kind === "commitment") {
+    const payload = { id: id || makeId("c"), personId: data.personId, title: data.title.trim(), dueDate: data.dueDate || "", status: data.status, createdAt: id ? store.commitments.find(x=>x.id===id)?.createdAt : new Date().toISOString() };
+    if (id) store.commitments = store.commitments.map(x => x.id === id ? payload : x); else store.commitments.push(payload);
+  } else if (kind === "opportunity") {
+    const payload = { id: id || makeId("o"), personId: data.personId, title: data.title.trim(), stage: data.stage, notes: data.notes.trim(), createdAt: id ? store.opportunities.find(x=>x.id===id)?.createdAt : new Date().toISOString() };
+    if (id) store.opportunities = store.opportunities.map(x => x.id === id ? payload : x); else store.opportunities.push(payload);
+  } else if (kind === "meeting") {
+    const payload = { id: id || makeId("m"), personId: data.personId, title: data.title.trim(), start: new Date(data.start).toISOString(), durationMin: Number(data.durationMin || 30), notes: data.notes.trim(), status: data.status };
+    if (id) store.meetings = store.meetings.map(x => x.id === id ? payload : x); else store.meetings.push(payload);
+  } else if (kind === "profile") {
+    store.profile = { name: data.name.trim(), role: data.role.trim(), focus: data.focus.trim() };
+  }
+  closeModal();
+  saveStore(id ? "Cambios guardados" : "Registro creado");
+}
+
+function deleteEntity(kind, id) {
+  const map = { interaction: "interactions", commitment: "commitments", opportunity: "opportunities", meeting: "meetings" };
+  const collection = map[kind];
+  if (!collection) return;
+  if (!confirm("¿Eliminar este registro? Esta acción no se puede deshacer.")) return;
+  store[collection] = store[collection].filter(x => x.id !== id);
+  closeModal();
+  saveStore("Registro eliminado");
+}
+
+function deletePerson(id) {
+  const person = personById(store, id);
+  if (!person) return;
+  if (!confirm(`¿Eliminar a ${person.name} y todo su historial, compromisos, oportunidades y reuniones?`)) return;
+  store.people = store.people.filter(p => p.id !== id);
+  store.interactions = store.interactions.filter(x => x.personId !== id);
+  store.commitments = store.commitments.filter(x => x.personId !== id);
+  store.opportunities = store.opportunities.filter(x => x.personId !== id);
+  store.meetings = store.meetings.filter(x => x.personId !== id);
+  closeDrawer();
+  saveStore("Persona eliminada");
+}
+
+function openDrawer() {
   drawerShell.classList.add("open");
   drawerShell.setAttribute("aria-hidden", "false");
-  document.body.style.overflow = "hidden";
-  drawerContent.querySelectorAll("[data-close-drawer]").forEach(el => el.addEventListener("click", closeDrawer));
+  document.body.classList.add("no-scroll");
+  hydrateIcons(drawerContent);
 }
 
-function closeDrawer() {
+function closeDrawer(removeScroll = true) {
   drawerShell.classList.remove("open");
   drawerShell.setAttribute("aria-hidden", "true");
-  document.body.style.overflow = "";
+  if (removeScroll && !modalShell.classList.contains("open") && !commandShell.classList.contains("open")) document.body.classList.remove("no-scroll");
 }
 
-function commandItems(query = "") {
-  const q = query.trim().toLowerCase();
-  const personMatches = people.filter(p => `${p.name} ${p.role} ${p.company} ${p.tags.join(" ")}`.toLowerCase().includes(q));
-  const actions = [
-    ["radar", "Ver prioridades del radar", "Señales, relaciones en riesgo y oportunidades", "radar"],
-    ["calendar", "Preparar próxima reunión", "Abrir meeting brief de Sofía", "meeting"],
-    ["link", "Buscar conexiones", "Explorar presentaciones de valor", "connect"],
-    ["memory", "Explorar memoria", "Ver interacciones y compromisos", "memory"]
-  ].filter(x => !q || `${x[1]} ${x[2]}`.toLowerCase().includes(q));
-  return { personMatches, actions };
+function openModal() {
+  modalShell.classList.add("open");
+  modalShell.setAttribute("aria-hidden", "false");
+  document.body.classList.add("no-scroll");
+  hydrateIcons(modalContent);
+  setTimeout(() => modalContent.querySelector("input,select,textarea,button")?.focus(), 30);
 }
 
-function renderCommandResults(query = "") {
-  const { personMatches, actions } = commandItems(query);
-  commandResults.innerHTML = `
-    ${personMatches.length ? `<div class="command-section-label">PERSONAS</div>${personMatches.slice(0,5).map(p => `
-      <button class="command-item" data-command-person="${p.id}">${avatar(p)}<div class="command-item-copy"><strong>${p.name}</strong><span>${p.role} · ${p.company} · ${p.lastTouch}</span></div></button>`).join("")}` : ""}
-    ${actions.length ? `<div class="command-section-label">ACCIONES</div>${actions.map(([i,t,d,a]) => `
-      <button class="command-item" data-command-action="${a}">${icon(i)}<div class="command-item-copy"><strong>${t}</strong><span>${d}</span></div>${a === "radar" ? "<kbd>R</kbd>" : ""}</button>`).join("")}` : ""}
-    ${!personMatches.length && !actions.length ? `<div class="empty-state" style="min-height:180px"><div><h3>Sin coincidencias</h3><p>Probá buscar una persona o una acción diferente.</p></div></div>` : ""}`;
-  commandResults.querySelectorAll("[data-command-person]").forEach(btn => btn.addEventListener("click", () => {
-    closeCommandPalette(); openPersonDrawer(btn.dataset.commandPerson);
-  }));
-  commandResults.querySelectorAll("[data-command-action]").forEach(btn => btn.addEventListener("click", () => {
-    const action = btn.dataset.commandAction;
-    closeCommandPalette();
-    if (action === "meeting") openMeetingDrawer("m1"); else navigate(action);
-  }));
+function closeModal() {
+  modalShell.classList.remove("open");
+  modalShell.setAttribute("aria-hidden", "true");
+  if (!drawerShell.classList.contains("open") && !commandShell.classList.contains("open")) document.body.classList.remove("no-scroll");
 }
 
-function openCommandPalette() {
-  renderCommandResults("");
+function openCommand() {
   commandShell.classList.add("open");
   commandShell.setAttribute("aria-hidden", "false");
-  document.body.style.overflow = "hidden";
+  document.body.classList.add("no-scroll");
+  commandInput.value = "";
+  renderCommandResults("");
   setTimeout(() => commandInput.focus(), 30);
 }
 
-function closeCommandPalette() {
+function closeCommand() {
   commandShell.classList.remove("open");
   commandShell.setAttribute("aria-hidden", "true");
-  commandInput.value = "";
-  document.body.style.overflow = "";
+  if (!drawerShell.classList.contains("open") && !modalShell.classList.contains("open")) document.body.classList.remove("no-scroll");
 }
 
-function toast(message, title = "ORBITA") {
+function renderCommandResults(query) {
+  const q = query.trim().toLowerCase();
+  const people = store.people.filter(p => !q || [p.name,p.role,p.company,p.tags.join(" "),p.relation].join(" ").toLowerCase().includes(q)).slice(0, 8);
+  const actions = [
+    { label: "Capturar interacción", kind: "interaction", icon: "note" },
+    { label: "Agregar persona", kind: "person", icon: "person" },
+    { label: "Agendar reunión", kind: "meeting", icon: "calendar" },
+    { label: "Crear compromiso", kind: "commitment", icon: "check" }
+  ].filter(a => !q || a.label.toLowerCase().includes(q));
+  const interactions = q ? store.interactions.filter(i => `${i.title} ${i.notes}`.toLowerCase().includes(q)).slice(0, 5) : [];
+  commandResults.innerHTML = `${actions.length ? `<div class="command-group"><span>ACCIONES</span>${actions.map(a => `<button data-action="command-capture" data-kind="${a.kind}">${icon(a.icon)}<div><strong>${esc(a.label)}</strong><span>Nuevo registro manual</span></div></button>`).join("")}</div>` : ""}${people.length ? `<div class="command-group"><span>PERSONAS</span>${people.map(p => `<button data-action="command-person" data-id="${esc(p.id)}">${avatar(p,"avatar-xs")}<div><strong>${esc(p.name)}</strong><span>${esc(personMeta(p))}</span></div></button>`).join("")}</div>` : ""}${interactions.length ? `<div class="command-group"><span>MEMORIA</span>${interactions.map(i => { const p=personById(store,i.personId); return `<button data-action="command-person" data-id="${esc(i.personId)}">${icon("note")}<div><strong>${esc(i.title)}</strong><span>${esc(p?.name || "")} · ${esc(i.notes.slice(0,70))}</span></div></button>`; }).join("")}</div>` : ""}${!actions.length && !people.length && !interactions.length ? emptyState("search","Sin resultados","Probá con otro término.") : ""}`;
+  hydrateIcons(commandResults);
+}
+
+function toast(message, tone = "good") {
   const el = document.createElement("div");
-  el.className = "toast";
-  el.innerHTML = `<strong>${title}</strong>${message}`;
+  el.className = `toast ${tone}`;
+  el.innerHTML = `${icon(tone === "warn" ? "alert" : "check", 16)}<span>${esc(message)}</span>`;
   toastStack.appendChild(el);
-  setTimeout(() => el.remove(), 3600);
+  requestAnimationFrame(() => el.classList.add("show"));
+  setTimeout(() => { el.classList.remove("show"); setTimeout(() => el.remove(), 220); }, 2600);
 }
 
-function openMobileMenu() {
+function downloadText(filename, content, type) {
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function openMobileNav() {
   sidebar.classList.add("open");
   mobileScrim.classList.add("open");
 }
-function closeMobileMenu() {
+function closeMobileNav() {
   sidebar.classList.remove("open");
   mobileScrim.classList.remove("open");
 }
 
-document.querySelectorAll(".nav-item[data-view]").forEach(btn => btn.addEventListener("click", () => navigate(btn.dataset.view)));
-document.querySelector("#mobile-menu-btn").addEventListener("click", openMobileMenu);
-mobileScrim.addEventListener("click", closeMobileMenu);
-document.querySelector("#command-trigger").addEventListener("click", openCommandPalette);
-document.querySelector("#agent-mini").addEventListener("click", openCommandPalette);
-commandInput.addEventListener("input", e => renderCommandResults(e.target.value));
-document.querySelectorAll("[data-close-command]").forEach(el => el.addEventListener("click", closeCommandPalette));
-document.querySelectorAll("[data-close-drawer]").forEach(el => el.addEventListener("click", closeDrawer));
+function handleAction(target) {
+  const el = target.closest("[data-action],[data-route]");
+  if (!el) return;
+  if (el.dataset.route) { go(el.dataset.route); return; }
+  const action = el.dataset.action;
+  const id = el.dataset.id;
+  if (action === "open-capture") openCapture();
+  else if (action === "capture-kind") openEntityForm(el.dataset.kind, "", el.dataset.personId || ui.capturePersonId || "");
+  else if (action === "capture-for-person") openCapture(id);
+  else if (action === "open-person") openPersonDrawer(id);
+  else if (action === "edit-person") openEntityForm("person", id);
+  else if (action === "edit-interaction") openEntityForm("interaction", id);
+  else if (action === "edit-commitment") openEntityForm("commitment", id);
+  else if (action === "edit-opportunity") openEntityForm("opportunity", id);
+  else if (action === "edit-meeting") openEntityForm("meeting", id);
+  else if (action === "brief-meeting") openMeetingBrief(id);
+  else if (action === "close-drawer") closeDrawer();
+  else if (action === "close-modal") closeModal();
+  else if (action === "close-command") closeCommand();
+  else if (action === "delete-person") deletePerson(id);
+  else if (action === "delete-entity") deleteEntity(el.dataset.kind, id);
+  else if (action === "toggle-commitment") {
+    const c = store.commitments.find(x => x.id === id); if (!c) return; c.status = c.status === "done" ? "open" : "done"; saveStore(c.status === "done" ? "Compromiso completado" : "Compromiso reabierto"); if (drawerShell.classList.contains("open")) openPersonDrawer(c.personId);
+  }
+  else if (action === "done-meeting") { const m = store.meetings.find(x=>x.id===id); if (!m) return; m.status="done"; closeDrawer(); saveStore("Reunión marcada como realizada"); }
+  else if (action === "people-filter") { ui.circleFilter = el.dataset.value; renderCurrentRoute(); }
+  else if (action === "network-filter") { ui.networkFilter = el.dataset.value; renderCurrentRoute(); }
+  else if (action === "export-json") { downloadText(`orbita-backup-${new Date().toISOString().slice(0,10)}.json`, JSON.stringify(store,null,2), "application/json"); toast("Backup descargado"); }
+  else if (action === "export-csv") { downloadText(`orbita-personas-${new Date().toISOString().slice(0,10)}.csv`, "\uFEFF"+peopleToCSV(store), "text/csv;charset=utf-8"); toast("CSV descargado"); }
+  else if (action === "export-report") { downloadText(`orbita-informe-${new Date().toISOString().slice(0,10)}.md`, reportToMarkdown(store), "text/markdown;charset=utf-8"); toast("Informe descargado"); }
+  else if (action === "import-json") importFile.click();
+  else if (action === "edit-profile") openEntityForm("profile", "profile");
+  else if (action === "reset-demo") { if (confirm("¿Restaurar la demo inicial? Se reemplazarán los datos actuales.")) { store = normalizeStore(deepClone(seedStore)); closeDrawer(); saveStore("Demo restaurada"); } }
+  else if (action === "erase-all") { if (confirm("¿Empezar desde cero? Exportá un backup antes si querés conservar tus datos.")) { store = normalizeStore({ profile: store.profile, people:[],interactions:[],commitments:[],opportunities:[],meetings:[] }); closeDrawer(); saveStore("Espacio vacío creado"); go("today"); } }
+  else if (action === "command-capture") { closeCommand(); openEntityForm(el.dataset.kind); }
+  else if (action === "command-person") { closeCommand(); openPersonDrawer(id); }
+}
 
-document.addEventListener("click", e => {
-  const t = e.target.closest("[data-toast]");
-  if (t && !viewRoot.contains(t) && !drawerContent.contains(t)) toast(t.dataset.toast);
+document.addEventListener("click", event => handleAction(event.target));
+document.addEventListener("keydown", event => {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); commandShell.classList.contains("open") ? closeCommand() : openCommand(); return; }
+  if (event.key === "Escape") { if (commandShell.classList.contains("open")) closeCommand(); else if (modalShell.classList.contains("open")) closeModal(); else if (drawerShell.classList.contains("open")) closeDrawer(); else closeMobileNav(); }
 });
-document.addEventListener("keydown", e => {
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-    e.preventDefault();
-    commandShell.classList.contains("open") ? closeCommandPalette() : openCommandPalette();
-  }
-  if (e.key === "Escape") {
-    if (commandShell.classList.contains("open")) closeCommandPalette();
-    else if (drawerShell.classList.contains("open")) closeDrawer();
-    else closeMobileMenu();
+
+document.addEventListener("input", event => {
+  if (event.target.id === "people-search") { ui.peopleQuery = event.target.value; const pos = event.target.selectionStart; renderCurrentRoute(); const input = document.querySelector("#people-search"); input?.focus(); input?.setSelectionRange(pos,pos); }
+});
+
+document.addEventListener("submit", event => {
+  if (event.target.id === "entity-form") { event.preventDefault(); submitEntityForm(event.target); }
+});
+
+document.querySelector("#search-trigger").addEventListener("click", openCommand);
+document.querySelector("#mobile-menu").addEventListener("click", openMobileNav);
+mobileScrim.addEventListener("click", closeMobileNav);
+commandInput.addEventListener("input", () => renderCommandResults(commandInput.value));
+
+importFile.addEventListener("change", async () => {
+  const file = importFile.files?.[0];
+  importFile.value = "";
+  if (!file) return;
+  try {
+    const parsed = JSON.parse(await file.text());
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.people) || !Array.isArray(parsed.interactions) || !Array.isArray(parsed.commitments) || !Array.isArray(parsed.opportunities) || !Array.isArray(parsed.meetings)) throw new Error("Formato inválido");
+    const normalized = normalizeStore(parsed);
+    if (!confirm(`Importar ${normalized.people.length} personas y reemplazar los datos actuales?`)) return;
+    store = normalized;
+    saveStore("Backup importado");
+  } catch {
+    toast("El archivo no parece ser un backup válido de ORBITA.", "warn");
   }
 });
+
+window.addEventListener("hashchange", renderCurrentRoute);
 
 hydrateIcons();
-renderView("today");
+if (!location.hash) location.hash = "#/today";
+renderCurrentRoute();
+updateSignalBadge();

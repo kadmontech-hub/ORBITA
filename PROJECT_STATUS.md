@@ -1,24 +1,42 @@
 # ORBITA — Project Status
 
-**Release:** v0.3.0 Visual System Upgrade  
+**Release:** V0.4.0  
 **Stage:** Functional manual-first MVP  
-**Persistence:** localStorage  
-**Deployment:** Vercel-ready
+**Persistence:** Browser localStorage  
+**Backend:** Not implemented  
+**External integrations:** Not implemented intentionally  
+**AI runtime:** Not implemented intentionally
 
-## Implementado
-- [x] Dirección visual de alta fidelidad basada en referencia.
-- [x] Navegación 01–05.
-- [x] CRUD completo.
-- [x] Captura manual global.
-- [x] Búsqueda y filtros.
-- [x] Pulso y señales locales.
-- [x] Mapa orbital.
-- [x] Agenda Día/Semana/Mes.
-- [x] Meeting Brief factual.
-- [x] Data dashboard.
-- [x] Import CSV y backup JSON.
-- [x] Export JSON / CSV / Markdown.
-- [x] Responsive.
+## Current product decision
 
-## Fuera de alcance todavía
-Auth, cloud DB, Gmail/Calendar/LinkedIn/WhatsApp, IA real, automatización de mensajes.
+The product is intentionally manual-first. The current validation question is whether high-quality manual relational context produces enough recurring value before automating ingestion.
+
+## Implemented
+
+- Five-route product shell.
+- Larger, scan-friendly typography and controls.
+- Full person CRUD.
+- Full interaction CRUD.
+- Full commitment CRUD + completion state.
+- Full opportunity CRUD.
+- Full meeting CRUD + meeting brief + completed state.
+- Editable workspace profile.
+- Search and relationship filters.
+- Functional network map.
+- Agenda day/week/month with temporal navigation and clickable dates.
+- CSV contact import.
+- JSON backup/import.
+- CSV export.
+- Markdown report export.
+- Responsive desktop/tablet/mobile layouts.
+- 16-person enriched demo dataset.
+
+## Deliberately deferred
+
+- Authentication.
+- Multi-user backend.
+- Gmail / Calendar / social ingestion.
+- LLM recommendations.
+- Autonomous messaging.
+- Knowledge graph infrastructure.
+- Relationship scoring presented as human value.

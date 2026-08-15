@@ -1,32 +1,78 @@
-# ORBITA — Relational Intelligence v0.3
+# ORBITA — Functional Manual MVP V0.4
 
-MVP funcional, manual-first y local-first de ORBITA. Esta versión reconstruye el sistema visual para seguir la referencia aprobada: negro profundo, amarillo ácido, azul cobalto, marfil y naranja; tipografía condensada; numeración 01–05; alta densidad y visualización orbital.
+ORBITA es un agente/producto de **inteligencia relacional**. Esta versión prioriza una experiencia manual-first: el usuario carga y mantiene el contexto de su red sin depender todavía de Gmail, Calendar, LinkedIn, WhatsApp ni APIs externas.
 
-## Rutas
-- 01 Hoy: pulso, movimientos, señales y foco.
-- 02 Personas: búsqueda, filtros, perfiles y CRUD.
-- 03 Red: mapa orbital filtrable.
-- 04 Agenda: Día / Semana / Mes + Meeting Brief.
-- 05 Datos: resumen, relaciones, conexiones, actividad, archivos y configuración.
+## Loop actual
 
-## Entrada
-Captura manual de personas, interacciones, compromisos, oportunidades y reuniones. También admite CSV de contactos y backup JSON.
+**Capturar → organizar → preparar → actuar → registrar resultado.**
 
-## Salida
-Backup JSON, personas CSV e informe Markdown.
+## Pantallas
 
-## Persistencia
-`localStorage`. No hay backend ni variables de entorno.
+- **01 Hoy** — señales, próximos movimientos y foco relacional.
+- **02 Personas** — directorio completo, búsqueda, filtros y edición directa.
+- **03 Red** — mapa orbital navegable y acceso a oportunidades.
+- **04 Agenda** — día/semana/mes, navegación temporal, meeting briefs y pendientes.
+- **05 Datos** — métricas derivadas, actividad editable, oportunidades, import/export y configuración.
 
-## Ejecutar
+## Todo editable
+
+El usuario puede crear, editar o eliminar:
+
+- personas;
+- interacciones;
+- compromisos;
+- oportunidades;
+- reuniones;
+- perfil del espacio.
+
+Los indicadores, señales y métricas se recalculan desde esos datos; no son campos manuales.
+
+## Datos
+
+Persistencia: `localStorage` del navegador.
+
+Entradas:
+
+- captura manual;
+- importación CSV de contactos;
+- restauración de backup JSON.
+
+Salidas:
+
+- backup JSON reimportable;
+- CSV de personas;
+- informe Markdown.
+
+## Demo
+
+La demo V0.4 contiene **16 personas ficticias** (10 más que la V0.3), además de interacciones, compromisos, oportunidades y reuniones para probar densidad real de UI.
+
+Si el navegador conserva exactamente la demo intacta de V0.3, ORBITA migra automáticamente ese dataset a V0.4 sin borrar cambios de usuarios que ya hayan personalizado su red.
+
+## Desarrollo
+
 ```bash
 npm run dev
 ```
 
-## Validar
+Abrir `http://localhost:4173`.
+
+## Validación
+
 ```bash
 npm run validate
 ```
 
+Ejecuta checks estructurales, sintaxis, tests de dominio y build.
+
 ## Vercel
-`npm run build` genera `dist/`; `vercel.json` ya está configurado.
+
+No requiere variables de entorno.
+
+Vercel ejecuta:
+
+```bash
+npm run build
+```
+
+y publica `dist/`.

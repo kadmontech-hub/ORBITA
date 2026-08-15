@@ -1,3 +1,4 @@
+import { seedStore } from "./seed.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { normalizeStore, relationshipState, computeSignals, buildMeetingBrief, peopleToCSV, reportToMarkdown, daysBetween, parseContactsCSV } from "./core.js";
@@ -22,3 +23,6 @@ test("Markdown report includes relationship context",()=>{ const md=reportToMark
 test("empty store remains valid",()=>{ const empty=normalizeStore({}); assert.deepEqual(empty.people,[]); assert.deepEqual(empty.meetings,[]); });
 
 test("CSV contact import parses Spanish headers and quoted commas",()=>{ const rows=parseContactsCSV("Nombre,Rol,Empresa,Tags\n\"Ana Pérez\",Founder,Acme,IA|SaaS"); assert.equal(rows.length,1); assert.equal(rows[0].name,"Ana Pérez"); assert.deepEqual(rows[0].tags,["IA","SaaS"]); });
+
+
+test("enriched demo contains 16 people",()=>{ assert.equal(seedStore.people.length,16); assert.ok(seedStore.interactions.length>=16); });

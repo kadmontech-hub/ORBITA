@@ -4,25 +4,25 @@ import path from "node:path";
 
 const root = process.cwd();
 const required = [
-  "src/index.html",
-  "src/styles.css",
-  "src/app.js",
-  "src/data.js",
-  "src/assets/orbita-mark.svg",
+  "index.html",
+  "styles.css",
+  "app.js",
+  "data.js",
+  "404.html",
+  "orbita-mark.svg",
   "vercel.json",
   "package.json",
   "PROJECT_STATUS.md",
-  "docs/ORBITA_CANON_V0.1.md",
-  ".github/workflows/validate.yml"
+  "ORBITA_CANON_V0.1.md"
 ];
 
 for (const file of required) {
   await access(path.join(root, file), constants.R_OK);
 }
 
-const html = await readFile(path.join(root, "src/index.html"), "utf8");
-const css = await readFile(path.join(root, "src/styles.css"), "utf8");
-const js = await readFile(path.join(root, "src/app.js"), "utf8");
+const html = await readFile(path.join(root, "index.html"), "utf8");
+const css = await readFile(path.join(root, "styles.css"), "utf8");
+const js = await readFile(path.join(root, "app.js"), "utf8");
 
 const checks = [
   [html.includes('name="viewport"'), "viewport meta"],

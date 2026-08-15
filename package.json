@@ -1,0 +1,16 @@
+{
+  "name": "orbita-relational-intelligence-mvp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ORBITA — maqueta navegable de un agente de inteligencia relacional.",
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "check": "node scripts/check.mjs",
+    "build": "node scripts/build.mjs",
+    "validate": "npm run check && npm run build"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

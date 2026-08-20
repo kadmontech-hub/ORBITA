@@ -1,73 +1,80 @@
 # ORBITA — Project Status
 
 **Product generation:** V0.5  
-**Patch:** 0.5.1 — Security / Cloud Hardening  
-**Stage:** Functional manual-first MVP moving from local prototype to real multi-user cloud beta  
+**Patch:** 0.5.2 — Local Alpha Stage Gate  
+**Stage:** Productized High-Fidelity Prototype → Functional Alpha / Pre-MVP  
 **Frontend:** Vercel  
-**Backend/Auth:** Supabase ORBITA (`sa-east-1`)  
+**Backend-ready:** Supabase ORBITA (`sa-east-1`), desacoplado hasta activación  
 **Primary user:** founders / entrepreneurs
 
-## Product implemented
+## Producto utilizable hoy
 
-- [x] 5 canonical routes: Hoy, Personas, Red, Agenda, Datos
-- [x] Full manual CRUD for people, interactions, commitments, opportunities and meetings
-- [x] 16-person demo dataset
-- [x] Factual Meeting Brief
-- [x] Agenda Day / Week / Month
-- [x] JSON / CSV / Markdown import/export
-- [x] Onboarding and contextual help
-- [x] Search / command palette
-- [x] Responsive UI
+- [x] 5 rutas canónicas: Hoy, Personas, Red, Agenda, Datos
+- [x] CRUD manual de personas, interacciones, compromisos, oportunidades y reuniones
+- [x] dataset demo de 16 relaciones
+- [x] Meeting Brief factual
+- [x] Agenda Día / Semana / Mes
+- [x] import/export JSON / CSV / Markdown
+- [x] onboarding y ayuda contextual
+- [x] búsqueda / command palette
+- [x] responsive UI
+- [x] persistencia local
+- [x] entrada funcional sin backend
 
-## Cloud/security implemented
+## Backend preparado, no bloqueante
 
-- [x] Dedicated Supabase ORBITA project in São Paulo
-- [x] Email/password Auth client flows
-- [x] Per-user cloud workspace
-- [x] Local cache scoped by authenticated user
+- [x] proyecto Supabase dedicado en São Paulo
+- [x] cliente de Email/Password Auth preparado
+- [x] workspace cloud por usuario preparado
+- [x] cache local por usuario preparada
 - [x] RLS + FORCE RLS
-- [x] `anon` database access revoked
-- [x] Anonymous Auth users rejected by RLS
-- [x] Least-privilege column grants
-- [x] Server-controlled timestamps / payload version / revision
-- [x] Optimistic concurrency: stale device cannot silently overwrite newer cloud data
-- [x] Authenticated server-side account deletion Edge Function
-- [x] Canonical migration history in source tree
-- [x] Security Advisor: 0 findings after hardening
-- [x] Performance Advisor: 0 findings after hardening
-- [x] CSP and hardened response headers
+- [x] acceso anónimo DB revocado
+- [x] control de concurrencia / revision server-side
+- [x] Edge Function autenticada para eliminación de cuenta
+- [x] migraciones versionadas
+- [x] Security Advisor: 0 findings en última auditoría
+- [x] Performance Advisor: 0 findings en última auditoría
 
-## Manual activation still required
+## Stage Gate V0.5
 
-- [ ] Add the 3 public ORBITA variables to Vercel Production and redeploy
-- [ ] Configure exact Supabase Site URL / Redirect URL
-- [ ] Verify server-side password policy and email confirmation settings
-- [ ] Run real signup/login/recovery/two-user RLS E2E
+ORBITA corre por defecto como **LOCAL ALPHA**. Variables parciales de backend no pueden romper el deploy.
 
-## Gate before unrestricted public beta
+Cloud se activa solamente con:
 
-- [ ] Custom SMTP
+`ORBITA_ENABLE_CLOUD=true`
+
+junto a URL + publishable key válidas.
+
+## Gate antes de activar Cloud Alpha
+
+- [ ] Site URL / Redirect URL exactas
+- [ ] confirmación de email
+- [ ] política de contraseña server-side
+- [ ] signup/login/recovery E2E
+- [ ] test real con 2 usuarios
+- [ ] sync entre 2 dispositivos
+- [ ] logout/login sin pérdida de datos
+
+## Gate antes de beta pública
+
+- [ ] custom SMTP
 - [ ] CAPTCHA / Turnstile
-- [ ] Admin account MFA / 2FA
-- [ ] Auth rate-limit review
-- [ ] Privacy policy / Terms / retention rules appropriate for relational data
-- [ ] Decide custom production domain
+- [ ] MFA/2FA administrativa
+- [ ] rate-limit review
+- [ ] Privacy Policy / Terms / retention
+- [ ] dominio productivo propio
+- [ ] analytics de activación/retención
 
-## Intentionally deferred
+## Intencionalmente diferido
 
 - OAuth social
 - Gmail / Calendar / LinkedIn / WhatsApp ingestion
 - AI recommendations
-- teams/shared workspaces
+- equipos/shared workspaces
 - vector DB / graph DB
 - billing
-- product analytics
-- app-level field encryption
+- Realtime
 
-## Priority #1
+## Prioridad #1
 
-**Activate V0.5 cloud Auth in Vercel and complete a real two-user E2E security/persistence test before adding another major product surface.**
-
-## Observación de plataforma
-
-Supabase Realtime aún muestra señales de provisioning incompleto en el proyecto nuevo. **No bloquea V0.5**, porque ORBITA no usa Realtime. No intervenir manualmente el schema administrado; revisar nuevamente antes de incorporar Realtime en una versión futura.
+**Usar ORBITA como producto funcional, terminar convergencia UX y preparar la primera prueba real con usuarios antes de ampliar el scope.**

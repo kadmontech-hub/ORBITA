@@ -8,18 +8,50 @@ const publicFiles = ["index.html", "styles.css", "app.js", "core.js", "seed.js",
 for (const file of [...publicFiles, "orbita-mark.svg"]) await access(path.join(root, file));
 
 function validateCloudEnv() {
+  // V0.5 stage gate:
+  // ORBITA remains a fully usable local-first Functional Alpha until cloud is
+  // explicitly enabled. Partial env configuration must never break production.
+  const enableCloud = String(process.env.ORBITA_ENABLE_CLOUD || "").toLowerCase() === "true";
   const url = process.env.ORBITA_SUPABASE_URL || "";
   const key = process.env.ORBITA_SUPABASE_PUBLISHABLE_KEY || "";
-  const appUrl = process.env.ORBITA_APP_URL || "";
-  const supplied = [url, key, appUrl].filter(Boolean).length;
-  if (supplied === 0) return { configured: false, url: "", key: "", appUrl: "" };
-  if (supplied !== 3) throw new Error("Cloud build config is partial. Set ORBITA_SUPABASE_URL, ORBITA_SUPABASE_PUBLISHABLE_KEY and ORBITA_APP_URL together.");
-  if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(url)) throw new Error("ORBITA_SUPABASE_URL is invalid.");
-  if (!key.startsWith("sb_publishable_")) throw new Error("ORBITA_SUPABASE_PUBLISHABLE_KEY must be a modern sb_publishable_ key. Secret/service/legacy keys are rejected from browser builds.");
-  let parsed;
-  try { parsed = new URL(appUrl); } catch { throw new Error("ORBITA_APP_URL is invalid."); }
-  if (parsed.protocol !== "https:" && parsed.hostname !== "localhost") throw new Error("ORBITA_APP_URL must use HTTPS (localhost excepted for development).");
-  return { configured: true, url, key, appUrl: appUrl.replace(/\/$/, "") };
+  const explicitAppUrl = process.env.ORBITA_APP_URL || "";
+  const inferredAppUrl = process.env.VERCEL_PROJECT_PRODUCTION_URL
+    ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+    : "";
+  const appUrl = explicitAppUrl || inferredAppUrl;
+
+  if (!enableCloud) {
+    const supplied = [url, key, explicitAppUrl].filter(Boolean).length;
+    if (supplied > 0) {
+      console.warn("ORBITA cloud variables are present but cloud is intentionally disabled. Running LOCAL ALPHA. Set ORBITA_ENABLE_CLOUD=true only when backend integration is ready for QA.");
+    }
+    return { configured: false, url: "", key: "", appUrl: "" };
+  }
+
+  if (!url || !key) {
+    throw new Error("Cloud activation requested but configuration is incomplete. Set ORBITA_SUPABASE_URL and ORBITA_SUPABASE_PUBLISHABLE_KEY before ORBITA_ENABLE_CLOUD=true.");
+  }
+  if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(url)) {
+    throw new Error("ORBITA_SUPABASE_URL is invalid.");
+  }
+  if (!key.startsWith("sb_publishable_")) {
+    throw new Error("ORBITA_SUPABASE_PUBLISHABLE_KEY must be a modern sb_publishable_ key. Secret/service/legacy keys are rejected from browser builds.");
+  }
+
+  if (appUrl) {
+    let parsed;
+    try { parsed = new URL(appUrl); } catch { throw new Error("ORBITA_APP_URL is invalid."); }
+    if (parsed.protocol !== "https:" && parsed.hostname !== "localhost") {
+      throw new Error("ORBITA_APP_URL must use HTTPS (localhost excepted for development).");
+    }
+  }
+
+  return {
+    configured: true,
+    url,
+    key,
+    appUrl: appUrl ? appUrl.replace(/\/$/, "") : ""
+  };
 }
 
 const cloud = validateCloudEnv();
@@ -46,4 +78,6 @@ if (!html.includes("ORBITA") || !html.includes('id="view-root"') || !html.includ
 }
 
 console.log(`ORBITA build complete → ${out}`);
-console.log(cloud.configured ? "Cloud auth config: validated + injected" : "Cloud auth config: not set (local mode remains available)");
+console.log(cloud.configured
+  ? "Runtime mode: CLOUD ALPHA (validated + injected)"
+  : "Runtime mode: LOCAL ALPHA (backend adapters ready, cloud disabled by stage gate)");

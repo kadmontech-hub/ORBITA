@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.2 — Local Alpha stage gate
+
+- Default runtime is now LOCAL ALPHA; incomplete backend configuration can no longer break production.
+- Cloud activation now requires the explicit `ORBITA_ENABLE_CLOUD=true` stage gate.
+- Production app URL can be inferred by Vercel when cloud is eventually enabled.
+- Reframed the access shell as a Functional Alpha entrance instead of a backend error state.
+- Preserved Auth/cloud adapters for later integration without blocking the frontend.
+- Added `PRODUCT-STAGE.md` to define the transition from productized prototype to Functional Alpha / Pre-MVP.
+
 ## 0.5.1 — Security & cloud hardening
 
 > Sigue siendo la generación de producto V0.5. Este release endurece infraestructura y confiabilidad sin ampliar el scope funcional principal.

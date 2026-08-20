@@ -12,7 +12,7 @@ const required = [
   "supabase/migrations/20260815153451_orbita_v05_optimize_rls_initplans.sql",
   "supabase/migrations/20260815153845_orbita_v05_server_fields_and_revision.sql",
   "supabase/functions/delete-account/index.ts",
-  "ARCHITECTURE-DECISIONS.md",
+  "ARCHITECTURE-DECISIONS.md", "PRODUCT-STAGE.md",
   ".github/workflows/validate.yml"
 ];
 for (const file of required) await access(path.join(root, file));
@@ -78,7 +78,7 @@ const checks = [
   [!vercel.includes("https://*.supabase.co"), "no wildcard Supabase CSP"],
   [vercel.includes('"value": "no-referrer"'), "private referrer policy"],
   [vercel.includes("no-store, max-age=0"), "runtime config no-store"],
-  [pkg.includes('"version":"0.5.1"'), "patch version"],
+  [pkg.includes('"version":"0.5.2"'), "patch version"],
   [pkg.includes('"node":">=22 <25"'), "Node range"],
   [workflow.includes("node-version: 24"), "CI Node 24"]
 ];
@@ -110,15 +110,15 @@ if (/sb_secret_[A-Za-z0-9_-]+/.test(edge)) {
 const partialCloud = spawnSync(process.execPath, [path.join(root, "build.mjs")], {
   cwd: root,
   encoding: "utf8",
-  env: { ...process.env, ORBITA_SUPABASE_URL: "https://tbxrglthrieafejxjecm.supabase.co", ORBITA_SUPABASE_PUBLISHABLE_KEY: "", ORBITA_APP_URL: "" }
+  env: { ...process.env, ORBITA_ENABLE_CLOUD: "false", ORBITA_SUPABASE_URL: "https://tbxrglthrieafejxjecm.supabase.co", ORBITA_SUPABASE_PUBLISHABLE_KEY: "", ORBITA_APP_URL: "" }
 });
-if (partialCloud.status === 0) throw new Error("Security check failed: partial cloud build config was accepted.");
+if (partialCloud.status !== 0) throw new Error("Stage-gate check failed: partial cloud config must not break LOCAL ALPHA.");
 
 const secretBuild = spawnSync(process.execPath, [path.join(root, "build.mjs")], {
   cwd: root,
   encoding: "utf8",
-  env: { ...process.env, ORBITA_SUPABASE_URL: "https://tbxrglthrieafejxjecm.supabase.co", ORBITA_SUPABASE_PUBLISHABLE_KEY: "sb_secret_SHOULD_NEVER_BUILD", ORBITA_APP_URL: "https://orbita-ten-khaki.vercel.app" }
+  env: { ...process.env, ORBITA_ENABLE_CLOUD: "true", ORBITA_SUPABASE_URL: "https://tbxrglthrieafejxjecm.supabase.co", ORBITA_SUPABASE_PUBLISHABLE_KEY: "sb_secret_SHOULD_NEVER_BUILD", ORBITA_APP_URL: "https://orbita-ten-khaki.vercel.app" }
 });
-if (secretBuild.status === 0) throw new Error("Security check failed: secret-shaped browser build key was accepted.");
+if (secretBuild.status === 0) throw new Error("Security check failed: secret-shaped browser build key was accepted when cloud activation was requested.");
 
 console.log(`Checks passed (${required.length + checks.length + 14} assertions; ${declaredActions.length} UI actions covered).`);
